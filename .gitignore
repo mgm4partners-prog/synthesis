@@ -1,25 +1,30 @@
-# Temporary files, for example, from tests.
-/tmp/
-/output/
-/output.*
+# Ignore every top-level path unless it is explicitly part of the repository.
+/*
 
-# Ignore database
+# Repository configuration and documentation.
+!/.env.example
+!/.gitattributes
+!/.gitignore
+!/LICENSE
+!/README.md
+!/deno.json
+!/deno.lock
+!/main.ts
+
+# Source, automation, documentation, and demonstration content.
+!/.github/
+!/demos/
+!/docs/
+/docs/*
+!/docs/ARCHITECTURE.md
+!/docs/DEVELOPERS.md
+!/docs/assets/
+!/docs/assets/**
+!/scripts/
+!/src/
+!/web/
+
+# Generated artefacts inside included paths.
 *.db*
-!demos/haca-2025-vault/synthesis.db
-
-# Deno cache
-.deno/
-
-# Built distributions
-/dist/
-
-# Bundled binaries
-/bundle/
-web/app.bundle.js
-
-# Desktop build artefacts
-desktop-app/
-
-# Repository-local homes for sandboxed development tooling and test temporaries.
-.tooling/
-.tmp/
+!/demos/haca-2025-vault/synthesis.db
+/web/app.bundle.js
