@@ -11,7 +11,7 @@ keyword search, export, rebuild, and undo work without an AI provider.
 Synthesis is a single-user research MVP. It is not a clinical decision-support
 tool and is not intended for production or regulated workloads.
 
-![Animated Synthesis walkthrough: open a local vault, verify Ollama, run a semantic search, inspect source evidence and a reviewed cross-reference, and explore the knowledge graph](docs/assets/synthesis-workflow.gif)
+![Animated Synthesis walkthrough: open a local vault, verify Ollama, run a semantic search, collapse the Workspace navigation and keep it closed, inspect source evidence and a reviewed cross-reference, hide the page list, and explore the knowledge graph at full width](docs/assets/synthesis-workflow.gif)
 
 ## Five-minute start
 
