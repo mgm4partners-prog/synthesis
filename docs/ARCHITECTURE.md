@@ -4,22 +4,23 @@ Synthesis is a local-first, single-process knowledge compiler. It stores durable
 knowledge as ordinary files and treats models, SQLite, embeddings, and graph
 layout as replaceable machinery.
 
-This document describes the 0.2.10 MVP. It is a design reference, not a
+This document describes the 0.3.0 MVP. It is a design reference, not a
 production-deployment specification.
 
 ## System map
 
 ```text
-main.ts
-├── src/app/        configuration, composition, launch, vault selection
-├── src/http/       loopback HTTP/SSE, auth, validation, limits
-├── src/ingest/     source extraction, model pipeline, review, apply
-├── src/wiki/       Markdown, schema, links, lint, query, discovery
-├── src/vault/      manifest, history, export, rebuild, undo, migration
-├── src/catalogue/  rebuildable SQLite, FTS5, sqlite-vec, graph state
-├── src/provider/   OpenAI-compatible transport, profiles, credentials
-├── scripts/        setup, tests, migration, compilation, smoke checks
-└── web/            dependency-light browser application
+main.go
+├── internal/app/        configuration, orchestration, review, apply
+├── internal/startup/    vault selection and browser launch
+├── internal/http/       loopback HTTP/SSE, auth, validation, limits
+├── internal/ingest/     source extraction and model pipeline
+├── internal/wiki/       Markdown, schema, links, rendering
+├── internal/vault/      manifest, history, export, recovery
+├── internal/catalogue/  rebuildable SQLite, FTS5, vectors, graph state
+├── internal/provider/   OpenAI-compatible transport, profiles, credentials
+├── cmd/                 setup, recompile, compiled/browser smoke checks
+└── web/                 browser ES modules, HTML, CSS, local D3
 ```
 
 One `DB` instance owns the SQLite connection and transaction boundary. Browser
@@ -30,10 +31,9 @@ chooser runs before the application is composed. It validates an existing
 folder's `vault.json`, stops, and then the normal server opens exactly that one
 vault on the same address. Interactive local launches can return to that chooser
 after the application session has stopped accepting work, closed SQLite, and
-released its process lock. The source launcher then replaces its child with one
-whose filesystem permissions are scoped to the new selection; the compiled
-executable replaces its internal application session. Explicit `--vault` or
-`SYNTHESIS_VAULT` configuration and hosted/proxy mode bypass the chooser.
+released its process lock. The Go process then starts a new application session
+for the selected vault. Explicit `--vault` or `SYNTHESIS_VAULT` configuration
+and hosted/proxy mode bypass the chooser. There is no child JavaScript runtime.
 Default vault and application-data locations are resolved with the target
 operating system's environment variables and path semantics.
 
@@ -54,7 +54,7 @@ PDF / Markdown / text / YouTube
   → update keyword search and provenance; invalidate stale semantic state
 ```
 
-PDF.js extracts text in-process and preserves page numbers. Encrypted,
+The Go PDF worker extracts text in-process and preserves page numbers. Encrypted,
 image-only, oversized, or timed-out PDFs fail rather than producing ungrounded
 pages. YouTube uses the external `yt-dlp` executable.
 
@@ -118,7 +118,7 @@ cleared by a catalogue rebuild.
 ## Search, graph, and questions
 
 - **Keyword search** uses FTS5 and needs no provider.
-- **Semantic search** uses sqlite-vec and requires complete embeddings for the
+- **Semantic search** uses SQLite-backed vectors and requires complete embeddings for the
   current provider/model identity.
 - **Hybrid search** combines keyword and semantic results.
 - **Explicit links** come from canonical Markdown and are authoritative.
@@ -186,15 +186,15 @@ never blocks work; provider billing remains authoritative.
 
 ## Packaging
 
-`scripts/compile.ts` creates self-extracting QuickJS executables for Linux x64,
-macOS ARM64, and Windows x64. It embeds the browser runtime and target-native
-SQLite/keyring packages, patches the pinned PDF.js build only for server-side
-text extraction, and enforces an 80 MiB executable ceiling.
+`go build` creates native executables for Linux x64, macOS ARM64, and Windows
+x64. The executable embeds the browser assets, uses a pure-Go SQLite driver and
+the target OS keyring, and stays below the 80 MiB executable ceiling. Browser
+JavaScript runs only in the browser; D3 is served locally with the application.
 
 Release archives place the executable, licence, and tracked HACA vault together.
 The cross-platform workflow runs the complete automated suite, compiles, and
 smoke-tests each target. The smoke test covers embedded assets, native
-SQLite/sqlite-vec, PDF extraction, and provider-free HACA operation. Tag
+SQLite/FTS/vector storage, PDF extraction, and provider-free HACA operation. Tag
 releases publish unsigned executables; macOS executables are not notarized.
 Archives are immutable and include SHA-256 checksums and build-provenance
 attestations.
@@ -202,7 +202,7 @@ attestations.
 ## Fixed MVP boundaries
 
 - One user, one process, one writable filesystem vault.
-- Stateful SQLite/FFI, subprocess, keyring, and long-lived SSE runtime.
+- Stateful SQLite, subprocess, keyring, and long-lived SSE runtime.
 - No OCR, multi-user editing, serverless persistence, or distributed locking.
 - No autonomous model-authored wiki mutation or relationship confirmation.
 - No clinical or other consequential decision support.

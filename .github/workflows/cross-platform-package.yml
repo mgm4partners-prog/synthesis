@@ -15,30 +15,30 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: denoland/setup-deno@v2
+      - uses: actions/setup-go@v7
         with:
-          deno-version: v2.9.5
-      - run: deno fmt --check README.md SECURITY.md SKILL.md docs main.ts scripts src deno.json
-      - run: deno fmt --check --no-config web
-      - run: deno lint
-      - run: deno task check
-      - run: deno task test:unit
-      - run: deno task test:integration
-      - run: deno task test:e2e
+          go-version-file: go.mod
+          cache-dependency-path: go.sum
+      - run: go fmt ./...
+      - run: git diff --exit-code
+      - run: go vet ./...
+      - run: go test ./...
+      - run: New-Item -ItemType Directory -Force dist | Out-Null
+      - run: go build -trimpath -ldflags='-s -w' -o dist/synthesis-windows-x86_64.exe .
+      - run: go run ./cmd/smoke dist/synthesis-windows-x86_64.exe
       - name: Test browser interactions
-        run: deno task test:browser
-        timeout-minutes: 2
-      - run: deno task compile:windows
-      - run: deno task test:compiled dist/synthesis-windows-x86_64.exe
+        run: go run ./cmd/browser-smoke dist/synthesis-windows-x86_64.exe
+        timeout-minutes: 4
       - name: Package release archive
         shell: pwsh
         run: |
-          $version = (Get-Content "deno.json" -Raw | ConvertFrom-Json).version
+          $version = go run ./cmd/version
           $name = "synthesis-v$version-windows-x86_64"
           $package = Join-Path "dist/release" $name
           New-Item -ItemType Directory -Force $package | Out-Null
           Copy-Item "dist/synthesis-windows-x86_64.exe" (Join-Path $package "$name.exe")
           Copy-Item "LICENSE" $package
+          Copy-Item "web/d3.LICENSE" (Join-Path $package "d3.LICENSE")
           Copy-Item "demos/haca-2025-vault" "$package/haca-2025-vault" -Recurse
           Compress-Archive `
             -Path "$package/*" `
@@ -54,33 +54,33 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: denoland/setup-deno@v2
+      - uses: actions/setup-go@v7
         with:
-          deno-version: v2.9.5
-      - run: deno fmt --check README.md SECURITY.md SKILL.md docs main.ts scripts src deno.json
-      - run: deno fmt --check --no-config web
-      - run: deno lint
-      - run: deno task check
-      - run: deno task test:unit
-      - run: deno task test:integration
-      - run: deno task test:e2e
+          go-version-file: go.mod
+          cache-dependency-path: go.sum
+      - run: go fmt ./...
+      - run: git diff --exit-code
+      - run: go vet ./...
+      - run: go test ./...
+      - run: mkdir -p dist
+      - run: go build -trimpath -ldflags='-s -w' -o dist/synthesis-linux-x86_64 .
+      - run: go run ./cmd/smoke dist/synthesis-linux-x86_64
       - name: Test browser interactions
-        run: deno task test:browser
-        timeout-minutes: 2
-      - run: deno task compile:linux
-      - run: deno task test:compiled dist/synthesis-linux-x86_64
+        run: go run ./cmd/browser-smoke dist/synthesis-linux-x86_64
+        timeout-minutes: 4
       - name: Package release archive
         run: |
-          version="$(deno eval 'console.log(JSON.parse(Deno.readTextFileSync("deno.json")).version)')"
+          version="$(go run ./cmd/version)"
           name="synthesis-v${version}-linux-x86_64"
           package="dist/release/$name"
           mkdir -p "$package"
           cp dist/synthesis-linux-x86_64 "$package/$name"
           cp LICENSE "$package/"
+          cp web/d3.LICENSE "$package/d3.LICENSE"
           cp -R demos/haca-2025-vault "$package/"
           chmod +x "$package/$name"
           tar -czf "dist/${name}.tar.gz" \
-            -C "$package" "$name" LICENSE haca-2025-vault
+            -C "$package" "$name" LICENSE d3.LICENSE haca-2025-vault
       - uses: actions/upload-artifact@v4
         with:
           name: synthesis-linux-x86_64
@@ -91,33 +91,33 @@ jobs:
     runs-on: macos-14
     steps:
       - uses: actions/checkout@v4
-      - uses: denoland/setup-deno@v2
+      - uses: actions/setup-go@v7
         with:
-          deno-version: v2.9.5
-      - run: deno fmt --check README.md SECURITY.md SKILL.md docs main.ts scripts src deno.json
-      - run: deno fmt --check --no-config web
-      - run: deno lint
-      - run: deno task check
-      - run: deno task test:unit
-      - run: deno task test:integration
-      - run: deno task test:e2e
+          go-version-file: go.mod
+          cache-dependency-path: go.sum
+      - run: go fmt ./...
+      - run: git diff --exit-code
+      - run: go vet ./...
+      - run: go test ./...
+      - run: mkdir -p dist
+      - run: go build -trimpath -ldflags='-s -w' -o dist/synthesis-macos-aarch64 .
+      - run: go run ./cmd/smoke dist/synthesis-macos-aarch64
       - name: Test browser interactions
-        run: deno task test:browser
-        timeout-minutes: 2
-      - run: deno task compile:macos
-      - run: deno task test:compiled dist/synthesis-macos-aarch64
+        run: go run ./cmd/browser-smoke dist/synthesis-macos-aarch64
+        timeout-minutes: 4
       - name: Package release archive
         run: |
-          version="$(deno eval 'console.log(JSON.parse(Deno.readTextFileSync("deno.json")).version)')"
+          version="$(go run ./cmd/version)"
           name="synthesis-v${version}-macos-aarch64"
           package="dist/release/$name"
           mkdir -p "$package"
           cp dist/synthesis-macos-aarch64 "$package/$name"
           cp LICENSE "$package/"
+          cp web/d3.LICENSE "$package/d3.LICENSE"
           cp -R demos/haca-2025-vault "$package/"
           chmod +x "$package/$name"
           tar -czf "dist/${name}.tar.gz" \
-            -C "$package" "$name" LICENSE haca-2025-vault
+            -C "$package" "$name" LICENSE d3.LICENSE haca-2025-vault
       - uses: actions/upload-artifact@v4
         with:
           name: synthesis-macos-aarch64
@@ -137,14 +137,17 @@ jobs:
       id-token: write
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
 
       - name: Validate release tag
         shell: bash
         run: |
-          version="$(jq -r '.version' deno.json)"
+          version="$(go run ./cmd/version)"
           expected="v${version}"
           if [[ "$GITHUB_REF_NAME" != "$expected" ]]; then
-            echo "::error::Release tag $GITHUB_REF_NAME must match deno.json version $expected"
+            echo "::error::Release tag $GITHUB_REF_NAME must match the Go application version $expected"
             exit 1
           fi
 

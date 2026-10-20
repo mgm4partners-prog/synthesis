@@ -15,9 +15,15 @@ tool and is not intended for production or regulated workloads.
 
 ## Five-minute start
 
-Download and extract the archive for your platform from the
-[v0.2.10 release](https://github.com/The-Strategy-Unit/synthesis/releases/tag/v0.2.10).
-The executables are unsigned; macOS builds are not notarised.
+Build the Go executable from this checkout, or download and extract a Go release
+archive when one is published. Executables are unsigned; macOS builds are not
+notarised.
+
+```bash
+go build -trimpath -o synthesis .
+./synthesis              # Linux or macOS
+# Windows PowerShell: go build -trimpath -o synthesis.exe .; .\synthesis.exe
+```
 
 Start the executable without a vault flag. Synthesis opens a local startup
 screen where you can choose an existing vault folder or open the default vault
@@ -25,9 +31,9 @@ in your operating-system profile: `~/Synthesis` on Linux and macOS, or
 `%USERPROFILE%\Synthesis` on Windows:
 
 ```bash
-./synthesis-linux-x86_64       # Linux
-./synthesis-macos-aarch64      # macOS ARM64
-.\synthesis-windows-x86_64.exe # Windows PowerShell
+./synthesis-linux-x86_64       # Linux release archive
+./synthesis-macos-aarch64      # macOS ARM64 release archive
+.\synthesis-windows-x86_64.exe # Windows PowerShell release archive
 ```
 
 The operating-system folder picker is used when available. The startup screen
@@ -51,14 +57,14 @@ review, and limitations.
 
 ## Run from source
 
-Requirements: Deno 2+, Ollama for the default local provider, and `yt-dlp` only
+Requirements: Go 1.27.3+, Ollama for the default local provider, and `yt-dlp` only
 for YouTube ingestion.
 
 ```bash
 git clone https://github.com/The-Strategy-Unit/synthesis.git
 cd synthesis
-deno task setup
-deno task app
+go run ./cmd/setup
+go run .
 ```
 
 The app opens `http://localhost:8000` and asks which vault to open. Choose the
@@ -150,12 +156,11 @@ keep the entire directory together.
 ## Development and documentation
 
 ```bash
-deno task check
-deno task test:unit
-deno task test:integration
-deno task test:e2e
-deno task test:browser
-deno task compile
+go vet ./...
+go test ./...
+go build -trimpath -o synthesis .
+go run ./cmd/smoke ./synthesis
+go run ./cmd/browser-smoke ./synthesis # requires Chrome, Chromium, or Edge
 ```
 
 - [Architecture](docs/ARCHITECTURE.md): data flow, storage, trust boundaries,

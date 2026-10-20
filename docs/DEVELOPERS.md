@@ -1,19 +1,18 @@
 # Developer guide
 
-Synthesis 0.2.10 is an MIT-licensed MVP.
+Synthesis 0.3.0 is an MIT-licensed MVP.
 
 ## Setup
 
 Requirements:
 
-- Deno 2+; CI uses Deno 2.9.5.
+- Go 1.27.3 or later; CI reads the version from `go.mod`.
 - Ollama or another explicitly selected OpenAI-compatible provider.
 - `yt-dlp` only for YouTube ingestion.
 
 ```bash
-deno task setup        # check Ollama, yt-dlp, models, and vault directory
-deno task app          # choose a local vault at http://localhost:8000
-deno task dev          # watch mode
+go run ./cmd/setup     # check Ollama, yt-dlp, models, and vault directory
+go run .               # choose a local vault at http://localhost:8000
 ```
 
 Use `.env.example` as the configuration reference. Never commit credentials or
@@ -23,44 +22,55 @@ real vault data.
 
 | Path                  | Purpose                                   |
 | --------------------- | ----------------------------------------- |
-| `main.ts`, `src/app/` | Composition and startup                   |
-| `src/http/`           | HTTP/SSE policy and routes                |
-| `src/ingest/`         | Extraction, proposal, review, apply       |
-| `src/wiki/`           | Markdown, links, lint, query, discovery   |
-| `src/vault/`          | Export, rebuild, history, undo, migration |
-| `src/catalogue/`      | SQLite, FTS5, sqlite-vec                  |
-| `src/provider/`       | Provider transport, profiles, secrets     |
-| `web/`                | Browser ES modules, HTML, CSS             |
-| `scripts/`            | Setup, tests, build, smoke, migration     |
+| `main.go`, `internal/startup/` | Composition and startup             |
+| `internal/http/`      | HTTP/SSE policy and routes                |
+| `internal/ingest/`    | Extraction and model pipeline             |
+| `internal/app/`       | Review, apply, query, lint, discovery     |
+| `internal/wiki/`      | Markdown, schema, links, rendering        |
+| `internal/vault/`     | Export, history, archives, and recovery   |
+| `internal/catalogue/` | SQLite, FTS5, vectors, and graph state    |
+| `internal/provider/`  | Provider transport, profiles, secrets     |
+| `web/`                | Browser ES modules, HTML, CSS, local D3   |
+| `cmd/`                | Setup, recompile, legacy migration, smoke checks |
 
-Tests are collocated as `*_test.ts` or `*_test.js`. Do not edit generated
-`web/app.bundle.js` or `dist/`.
+Go tests are collocated as `*_test.go`. Browser JavaScript is served directly;
+no JavaScript runtime, bundler, or generated bundle is required.
 
 ## Quality gates
 
 ```bash
-deno fmt --check <changed-files>
-deno lint
-deno task check
-deno task test:unit
-deno task test:integration
-deno task test:e2e
-deno task test:browser
+test -z "$(gofmt -l $(git ls-files '*.go'))"
+go vet ./...
+go test ./...
+go build -trimpath -o synthesis .
+go run ./cmd/smoke ./synthesis
+go run ./cmd/browser-smoke ./synthesis
 ```
 
 Backend, persistence, provider, ingest, or API changes require integration
 tests. UI and route changes require E2E. Packaging changes require compilation
-and `deno task test:compiled <executable>` on each target OS. Automated tests
+and `go run ./cmd/smoke <executable>` on each target OS. Automated tests
 use temporary vaults and mocked providers; they must not need credentials,
 Ollama, `yt-dlp`, or internet access.
 
-`deno task lint` is a mutating convenience command. Use the non-mutating
-formatter and linter commands above for review.
+`cmd/browser-smoke` needs Chrome, Chromium, or Edge. It accepts an executable
+path as its second argument.
+
+`go run ./cmd/fetch-yt-dlp` explicitly downloads the target-native YouTube
+helper to the ignored `bundle/` directory. The running app also accepts an
+installed `yt-dlp` on `PATH`.
+
+`go run ./cmd/recompile` rebuilds a new vault from archived sources after an
+exact source-count confirmation. `go run ./cmd/migrate-legacy old.db empty-vault`
+imports the old Elixir catalogue into a new vault. Its archives contain the
+legacy note excerpts because the old database did not archive the recordings;
+verify provenance before using the migrated pages as evidence. Neither tool
+modifies its source database or vault.
 
 ## Configuration
 
 Deployment, provider, and external-tool variables are validated in
-`src/app/config.ts`; `.env.example` contains the complete supported list.
+`internal/app/config.go`; `.env.example` contains the complete supported list.
 Low-level product tuning and safety bounds are code constants.
 
 ### Runtime and access
@@ -95,7 +105,7 @@ trusted proxy.
 
 Changing embedding identity invalidates vectors and derived links. A different
 vector width requires a new database. Temperatures, output ceilings, timeouts,
-and other product-level behaviour use reviewed constants in `config.ts` rather
+and other product-level behaviour use reviewed constants in Go rather
 than environment overrides.
 
 ### Bounds
@@ -124,9 +134,9 @@ provider billing dashboard remains authoritative for costs and limits.
 
 ## Permissions and trust
 
-`scripts/start.ts` gives the child runtime network access for runtime-selected
-providers, FFI for sqlite-vec, scoped vault/app-data/temp file access,
-restricted environment access, and permission to run `yt-dlp`.
+The Go process opens only the selected vault, its application-data directory,
+configured provider endpoints, and `yt-dlp` when YouTube ingestion is requested.
+Run it as a dedicated local user and keep the listener on loopback.
 
 Provider bases must be HTTPS URLs ending in `/v1`, except loopback HTTP. API
 keys belong in the OS keyring or environment. Model output, uploads, JSON, URLs,
@@ -135,8 +145,8 @@ boundaries.
 
 ## API index
 
-There is no generated OpenAPI document. `src/http/routes.ts` and its five route
-modules are authoritative.
+There is no generated OpenAPI document. `internal/http/` and its route tests are
+authoritative.
 
 | Area        | Routes                                                                                                                                                                     |
 | ----------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -188,26 +198,24 @@ complete. Scores rank results within a query and are not probabilities.
 ## Packaging
 
 ```bash
-deno task compile             # current host
-deno task compile:linux
-deno task compile:macos
-deno task compile:windows
-deno task build               # all targets
-deno task test:compiled <executable>
+go build -trimpath -ldflags='-s -w' -o dist/synthesis .
+go run ./cmd/smoke dist/synthesis
+go run ./cmd/browser-smoke dist/synthesis
+# Set GOOS and GOARCH to cross-compile; run smoke tests on each target OS.
 ```
 
-Compiled executables use the experimental QuickJS backend and target-native
-SQLite/keyring packages. Browser assets are bundled; the HACA vault is placed
-beside the executable in release archives. The 80 MiB executable ceiling guards
-against accidental dependency or private-data inclusion.
+Compiled executables use Go's native runtime, a pure-Go SQLite driver, and the
+target OS keyring. Browser assets are embedded; the HACA vault and D3 licence
+are placed beside the executable in release archives. The 80 MiB executable
+ceiling guards against accidental dependency or private-data inclusion.
 
-The release workflow includes the exact `v<deno.json version>` value in new
+The release workflow includes the exact `v<internal/app.Version>` value in new
 archive and contained-executable names; local compile output remains
 unversioned.
 
 The GitHub workflow runs the full test suite on Linux, macOS, and Windows for
 pull requests, manual dispatch, and `v*` tags. Tag releases require
-`v<deno.json version>`, native smoke tests, and publish immutable archives,
+`v<internal/app.Version>`, native smoke tests, and publish immutable archives,
 `SHA256SUMS`, and build-provenance attestations. The executables are currently
 unsigned, and macOS builds are not notarized. Add signing or notarization only
 after maintainers confirm that the required accounts, certificates, and CI
@@ -217,12 +225,12 @@ Manual dispatch on `main` verifies and uploads the platform archives but does
 not publish a release. Pushing the matching `v*` tag starts the release job
 after all three platform jobs pass.
 
-Prepare and merge a release commit that updates `deno.json` and versioned
+Prepare and merge a release commit that updates `internal/app.Version` and versioned
 documentation. From an up-to-date `main`, create the matching annotated tag:
 
 ```bash
-VERSION=0.2.10
-test "$(jq -r '.version' deno.json)" = "$VERSION"
+VERSION=0.3.0
+test "$(go run ./cmd/version)" = "$VERSION"
 test "$(git branch --show-current)" = main
 test -z "$(git status --porcelain --untracked-files=no)"
 git fetch --no-tags origin refs/heads/main:refs/remotes/origin/main

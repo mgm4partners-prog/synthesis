@@ -8,8 +8,9 @@ multi-user, clinical, regulated, serverless, or production service.
 
 Before inviting testers:
 
-1. Run format, lint, type, unit, integration, E2E, browser, native compile, and
-   compiled lifecycle smoke checks on Linux x64, macOS ARM64, and Windows x64.
+1. Run `gofmt`, `go vet`, `go test ./...`, browser interaction smoke, native
+   compile, and compiled lifecycle smoke checks on Linux x64, macOS ARM64, and
+   Windows x64.
 2. Confirm testers understand that executables are unsigned and macOS builds are
    not notarized, including the operating-system warnings they may see.
 3. Download each published archive, verify `SHA256SUMS` and its repository
