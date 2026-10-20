@@ -1,9 +1,10 @@
 package app
 
 import (
+	"cmp"
 	"context"
 	"os"
-	"sort"
+	"slices"
 	"strings"
 	"time"
 
@@ -101,15 +102,14 @@ func LintWiki(ctx context.Context, db *catalogue.DB, now time.Time) (LintReport,
 		}
 	}
 	severity := map[string]int{"error": 0, "warning": 1, "info": 2}
-	sort.SliceStable(issues, func(i, j int) bool {
-		left, right := issues[i], issues[j]
+	slices.SortStableFunc(issues, func(left, right LintIssue) int {
 		if severity[left.Severity] != severity[right.Severity] {
-			return severity[left.Severity] < severity[right.Severity]
+			return cmp.Compare(severity[left.Severity], severity[right.Severity])
 		}
 		if strings.ToLower(left.PageTitle) != strings.ToLower(right.PageTitle) {
-			return strings.ToLower(left.PageTitle) < strings.ToLower(right.PageTitle)
+			return strings.Compare(strings.ToLower(left.PageTitle), strings.ToLower(right.PageTitle))
 		}
-		return left.Code < right.Code
+		return strings.Compare(left.Code, right.Code)
 	})
 	report := LintReport{GeneratedAt: now.UTC().Format("2006-01-02T15:04:05.000Z"), PageCount: len(notes), SourceCount: len(sourceIDs), Issues: issues}
 	for _, issue := range issues {

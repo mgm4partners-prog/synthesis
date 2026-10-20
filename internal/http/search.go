@@ -4,7 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
-	"sort"
+	"slices"
 	"strings"
 	"unicode/utf16"
 
@@ -21,11 +21,17 @@ type searchResult struct {
 }
 
 func sortSearchResults(values []searchResult) {
-	sort.SliceStable(values, func(i, j int) bool {
-		if values[i].Score != values[j].Score {
-			return values[i].Score > values[j].Score
+	slices.SortStableFunc(values, func(left, right searchResult) int {
+		if left.Score != right.Score {
+			if left.Score > right.Score {
+				return -1
+			}
+			if left.Score < right.Score {
+				return 1
+			}
+			return 0
 		}
-		return strings.ToLower(values[i].Title) < strings.ToLower(values[j].Title)
+		return strings.Compare(strings.ToLower(left.Title), strings.ToLower(right.Title))
 	})
 }
 

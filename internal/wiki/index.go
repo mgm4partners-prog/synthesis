@@ -2,7 +2,7 @@ package wiki
 
 import (
 	"errors"
-	"sort"
+	"slices"
 	"strings"
 	"unicode/utf16"
 )
@@ -49,7 +49,9 @@ func RenderIndex(entries []IndexEntry) (string, error) {
 		if len(pages) == 0 {
 			continue
 		}
-		sort.SliceStable(pages, func(i, j int) bool { return strings.ToLower(pages[i].Title) < strings.ToLower(pages[j].Title) })
+		slices.SortStableFunc(pages, func(left, right IndexEntry) int {
+			return strings.Compare(strings.ToLower(left.Title), strings.ToLower(right.Title))
+		})
 		lines := make([]string, len(pages))
 		for i, page := range pages {
 			lines[i] = "- [[" + page.Title + "]] — " + page.Summary

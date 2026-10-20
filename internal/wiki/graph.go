@@ -2,6 +2,7 @@ package wiki
 
 import (
 	"os"
+	"slices"
 	"sort"
 	"strings"
 )
@@ -140,10 +141,15 @@ func (graph Graph) Related(id int64) []RelatedPage {
 		}
 		related = append(related, RelatedPage{ID: other, Title: title, Kind: edge.Kind, Similarity: edge.Similarity, Relationships: edge.Relationships})
 	}
-	sort.SliceStable(related, func(i, j int) bool {
-		left, right := related[i], related[j]
+	slices.SortStableFunc(related, func(left, right RelatedPage) int {
 		if left.Kind != right.Kind {
-			return left.Kind == "explicit"
+			if left.Kind == "explicit" {
+				return -1
+			}
+			if right.Kind == "explicit" {
+				return 1
+			}
+			return 0
 		}
 		ls, rs := 1.0, 1.0
 		if left.Similarity != nil {
@@ -153,9 +159,15 @@ func (graph Graph) Related(id int64) []RelatedPage {
 			rs = *right.Similarity
 		}
 		if ls != rs {
-			return ls > rs
+			if ls > rs {
+				return -1
+			}
+			if ls < rs {
+				return 1
+			}
+			return 0
 		}
-		return strings.ToLower(left.Title) < strings.ToLower(right.Title)
+		return strings.Compare(strings.ToLower(left.Title), strings.ToLower(right.Title))
 	})
 	return related
 }
