@@ -424,13 +424,13 @@ func (h Handler) sourceList(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
+	counts, err := h.DB.SourcePageCounts(r.Context())
+	if err != nil {
+		return err
+	}
 	result := make([]any, 0, len(sources))
 	for _, source := range sources {
-		notes, err := h.DB.NotesForSource(r.Context(), source.ID)
-		if err != nil {
-			return err
-		}
-		result = append(result, map[string]any{"id": source.ID, "title": source.Title, "sourceUrl": source.SourceURL, "sourceType": source.SourceType, "summary": source.Summary, "createdAt": source.CreatedAt, "pageCount": len(notes)})
+		result = append(result, map[string]any{"id": source.ID, "title": source.Title, "sourceUrl": source.SourceURL, "sourceType": source.SourceType, "summary": source.Summary, "createdAt": source.CreatedAt, "pageCount": counts[source.ID]})
 	}
 	writeJSON(w, 200, map[string]any{"sources": result})
 	return nil
