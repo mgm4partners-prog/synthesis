@@ -1,25 +1,50 @@
-# Temporary files, for example, from tests.
-/tmp/
-/output/
-/output.*
+# Ignore every untracked file by default. New repository paths must be
+# explicitly allowed below.
+*
 
-# Ignore database
-*.db*
-!demos/haca-2025-vault/synthesis.db
+# Keep directories traversable so allow rules can match their contents.
+!*/
 
-# Deno cache
-.deno/
+# Repository metadata and root entrypoints.
+!/.env.example
+!/.gitattributes
+!/.gitignore
+!/LICENSE
+!/README.md
+!/SECURITY.md
+!/SKILL.md
 
-# Built distributions
-/dist/
+# Go entrypoints, modules, packages, and commands.
+!/*.go
+!/go.mod
+!/go.sum
+!/cmd/**/*.go
+!/internal/**/*.go
+!/internal/startup/*.html
 
-# Bundled binaries
-/bundle/
-web/app.bundle.js
+# CI configuration.
+!/.github/workflows/*.yml
 
-# Desktop build artefacts
-desktop-app/
+# Product and developer documentation.
+!/docs/*.md
+!/docs/assets/*.gif
+!/docs/assets/*.png
 
-# Repository-local homes for sandboxed development tooling and test temporaries.
-.tooling/
-.tmp/
+# Browser sources. The generated bundle remains ignored.
+!/web/*.css
+!/web/*.html
+!/web/*.js
+!/web/d3.LICENSE
+/web/app.bundle.js
+
+# The checked-in demonstration vault and its portable evidence.
+!/demos/haca-2025-vault/.gitignore
+!/demos/haca-2025-vault/*.md
+!/demos/haca-2025-vault/vault.json
+!/demos/haca-2025-vault/synthesis.db
+!/demos/haca-2025-vault/history/**/*.json
+!/demos/haca-2025-vault/history/**/*.md
+!/demos/haca-2025-vault/notes/*.md
+!/demos/haca-2025-vault/sources/**/*.json
+!/demos/haca-2025-vault/sources/**/*.md
+!/demos/haca-2025-vault/sources/**/*.txt
