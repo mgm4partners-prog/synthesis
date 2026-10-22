@@ -56,6 +56,11 @@ type discoverySuggestion struct {
 	Confidence                                  float64
 }
 
+type discoveryBatchItem struct {
+	Record catalogue.DiscoveryCandidate
+	Pair   discoveryPairCandidate
+}
+
 func discoveryCoverage(ctx context.Context, db *catalogue.DB, generation *string, eligiblePages int) (DiscoveryCoverage, error) {
 	result := DiscoveryCoverage{Generation: generation, EligiblePages: eligiblePages, Complete: true}
 	if generation == nil {
@@ -109,10 +114,7 @@ func truncateUTF16(value string, max int) string {
 
 func roundDiscoverySignal(value float64) float64 { return math.Round(value*10000) / 10000 }
 
-func discoveryPromptInput(ctx context.Context, db *catalogue.DB, batch []struct {
-	Record catalogue.DiscoveryCandidate
-	Pair   discoveryPairCandidate
-}) (string, error) {
+func discoveryPromptInput(ctx context.Context, db *catalogue.DB, batch []discoveryBatchItem) (string, error) {
 	type sourceInput struct {
 		ID      int64  `json:"id"`
 		Title   string `json:"title"`
@@ -242,6 +244,45 @@ func discoverySuggestionFingerprint(suggestion catalogue.DiscoverySuggestion, id
 	return strings.Join(parts, "|")
 }
 
+func evaluateDiscoveryCandidateBatch(ctx context.Context, db *catalogue.DB, generation string, batch []discoveryBatchItem, prompt string, active provider.ActiveProviders, client provider.Client, tokens int) ([]int64, error) {
+	input, err := discoveryPromptInput(ctx, db, batch)
+	if err != nil {
+		return nil, err
+	}
+	suggestions, err := provider.StructuredChatCompletion(ctx, client, "Discovery response", active.Chat.APIBase, active.Chat.APIKey, active.Chat.ConsolidateModel, prompt, input, provider.ChatOptions{Temperature: 0.1, MaxTokens: tokens, JSONMode: true}, func(content string) ([]discoverySuggestion, error) {
+		return parseDiscoverySuggestions(content, len(batch))
+	})
+	if err != nil {
+		if len(batch) > 1 && provider.IsRecoverableStructuredOutput(err) {
+			middle := len(batch) / 2
+			left, leftErr := evaluateDiscoveryCandidateBatch(ctx, db, generation, batch[:middle], prompt, active, client, tokens)
+			if leftErr != nil {
+				return nil, leftErr
+			}
+			right, rightErr := evaluateDiscoveryCandidateBatch(ctx, db, generation, batch[middle:], prompt, active, client, tokens)
+			return append(left, right...), rightErr
+		}
+		return nil, err
+	}
+	byCandidate := map[string]catalogue.DiscoverySuggestion{}
+	records := make([]catalogue.DiscoveryCandidate, len(batch))
+	for i, item := range batch {
+		records[i] = item.Record
+	}
+	for _, suggestion := range suggestions {
+		item := batch[suggestion.CandidateIndex]
+		ids := []int64{item.Pair.Left.ID, item.Pair.Right.ID}
+		hashes := []string{item.Pair.Left.Hash, item.Pair.Right.Hash}
+		pageJSON, _ := json.Marshal(ids)
+		hashJSON, _ := json.Marshal(hashes)
+		sourceJSON, _ := json.Marshal(item.Pair.SourceIDs)
+		value := catalogue.DiscoverySuggestion{CandidateFingerprint: item.Record.Fingerprint, RelationshipType: suggestion.RelationshipType, Explanation: suggestion.Explanation, Significance: suggestion.Significance, PageIDsJSON: string(pageJSON), PageHashesJSON: string(hashJSON), SourceIDsJSON: string(sourceJSON), Model: active.Chat.ConsolidateModel, Confidence: suggestion.Confidence}
+		value.Fingerprint = discoverySuggestionFingerprint(value, ids, hashes)
+		byCandidate[item.Record.Fingerprint] = value
+	}
+	return db.ReviewDiscoveryCandidateBatch(ctx, generation, records, byCandidate)
+}
+
 func GenerateDiscoveries(ctx context.Context, db *catalogue.DB, seedIDs []int64, scope string, resume *string, active provider.ActiveProviders, client provider.Client, schema string, maxTokens, linkK int) (DiscoveryGenerationResult, error) {
 	if scope != "seeded" && scope != "vault" {
 		return DiscoveryGenerationResult{}, errors.New("invalid discovery scope")
@@ -335,47 +376,19 @@ func GenerateDiscoveries(ctx context.Context, db *catalogue.DB, seedIDs []int64,
 			end = len(queued)
 		}
 		records := queued[start:end]
-		batch := make([]struct {
-			Record catalogue.DiscoveryCandidate
-			Pair   discoveryPairCandidate
-		}, len(records))
+		batch := make([]discoveryBatchItem, len(records))
 		for i, record := range records {
 			pair, ok := storedPair(record, pages)
 			if !ok || record.Model != active.Chat.ConsolidateModel {
 				return DiscoveryGenerationResult{}, errors.New("Discovery sweep is stale; start a new comparison")
 			}
-			batch[i] = struct {
-				Record catalogue.DiscoveryCandidate
-				Pair   discoveryPairCandidate
-			}{record, pair}
-		}
-		input, err := discoveryPromptInput(ctx, db, batch)
-		if err != nil {
-			return DiscoveryGenerationResult{}, err
+			batch[i] = discoveryBatchItem{record, pair}
 		}
 		tokens := maxTokens
 		if tokens < 2000 {
 			tokens = 2000
 		}
-		suggestions, err := provider.StructuredChatCompletion(ctx, client, "Discovery response", active.Chat.APIBase, active.Chat.APIKey, active.Chat.ConsolidateModel, prompt, input, provider.ChatOptions{Temperature: 0.1, MaxTokens: tokens, JSONMode: true}, func(content string) ([]discoverySuggestion, error) {
-			return parseDiscoverySuggestions(content, len(batch))
-		})
-		if err != nil {
-			return DiscoveryGenerationResult{}, err
-		}
-		byCandidate := map[string]catalogue.DiscoverySuggestion{}
-		for _, suggestion := range suggestions {
-			item := batch[suggestion.CandidateIndex]
-			ids := []int64{item.Pair.Left.ID, item.Pair.Right.ID}
-			hashes := []string{item.Pair.Left.Hash, item.Pair.Right.Hash}
-			pageJSON, _ := json.Marshal(ids)
-			hashJSON, _ := json.Marshal(hashes)
-			sourceJSON, _ := json.Marshal(item.Pair.SourceIDs)
-			value := catalogue.DiscoverySuggestion{CandidateFingerprint: item.Record.Fingerprint, RelationshipType: suggestion.RelationshipType, Explanation: suggestion.Explanation, Significance: suggestion.Significance, PageIDsJSON: string(pageJSON), PageHashesJSON: string(hashJSON), SourceIDsJSON: string(sourceJSON), Model: active.Chat.ConsolidateModel, Confidence: suggestion.Confidence}
-			value.Fingerprint = discoverySuggestionFingerprint(value, ids, hashes)
-			byCandidate[item.Record.Fingerprint] = value
-		}
-		newIDs, err := db.ReviewDiscoveryCandidateBatch(ctx, *generation, records, byCandidate)
+		newIDs, err := evaluateDiscoveryCandidateBatch(ctx, db, *generation, batch, prompt, active, client, tokens)
 		if err != nil {
 			return DiscoveryGenerationResult{}, err
 		}

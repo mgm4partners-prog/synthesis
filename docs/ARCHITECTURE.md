@@ -93,6 +93,10 @@ Cross-source work has three boundaries:
    metadata.
 
 Similarity and model confidence never become durable knowledge automatically.
+If a discovery response remains invalid after correction, the sweep retries
+smaller candidate groups down to one pair. Successfully validated groups are
+recorded in the catalogue; a pair that still fails remains queued for a later
+attempt.
 Confirmed batches require exact IDs, current page hashes, and `CONFIRM N LINKS`;
 any invalid item aborts the whole batch. Confirmation links pages but does not
 merge or delete them.

@@ -12,6 +12,21 @@ import (
 
 var jsonFence = regexp.MustCompile("(?s)```(?:json)?\\s*([\\s\\S]*?)```")
 
+type invalidStructuredOutputError struct{ ServiceError }
+
+func (err invalidStructuredOutputError) Unwrap() error { return err.ServiceError }
+
+// IsRecoverableStructuredOutput reports failures that may improve with less
+// material in one request. Transport and provider failures must not be retried.
+func IsRecoverableStructuredOutput(err error) bool {
+	var invalid invalidStructuredOutputError
+	if errors.As(err, &invalid) {
+		return true
+	}
+	var service ServiceError
+	return errors.As(err, &service) && service.Message == "LLM response exceeded the output token limit"
+}
+
 func ParseJSONResponse(value, contextName string, target any) error {
 	text := strings.TrimSpace(value)
 	if match := jsonFence.FindStringSubmatch(value); match != nil {
@@ -98,7 +113,7 @@ func StructuredChatCompletion[T any](ctx context.Context, client Client, context
 	}
 	result, err = parse(corrected)
 	if err != nil {
-		return zero, ServiceError{fmt.Sprintf("%s was invalid after one retry: %s", contextName, err.Error())}
+		return zero, invalidStructuredOutputError{ServiceError{fmt.Sprintf("%s was invalid after one retry: %s", contextName, err.Error())}}
 	}
 	return result, nil
 }
