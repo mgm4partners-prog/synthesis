@@ -26,6 +26,16 @@ main.go
 One `DB` instance owns the SQLite connection and transaction boundary. Browser
 assets are served by the same loopback process.
 
+The browser entry coordinates the shell and reader. Separate controllers own
+requests and SSE, ingestion, ingest review, discovery review, provider settings,
+and archived evidence. Each controller keeps its workflow state private and
+communicates through explicit callbacks. A dedicated D3 renderer owns its
+simulation and cancels obsolete reduced-motion settling callbacks when a view
+is replaced. D3 remains responsible for interactive screen geometry; Go owns
+search ranking, graph-view filtering and display values, bounded review diffs,
+and SQLite source-page aggregation. Superseded browser requests are aborted
+and discarded; a preview never saves a draft or applies wiki changes.
+
 When local startup has no explicit vault configuration, a temporary loopback
 chooser runs before the application is composed. It validates an existing
 folder's `vault.json`, stops, and then the normal server opens exactly that one
@@ -140,10 +150,11 @@ cleared by a catalogue rebuild.
   and expands them when same-source pages hide eligible neighbours. The current
   vector index still scans vectors for exact nearest-neighbour search, so this
   reduces rows returned rather than the number of distance calculations.
-- **Graph metadata** includes full connection counts and ordered neighbours.
-  The graph API also derives bounded views in Go: breadth, one-hop search
-  context, filtered directories and connection groups, visible neighbours, and
-  node/link display values. Existing full-graph responses remain available.
+- **Graph views** are derived in Go from the full graph: breadth, one-hop search
+  context, directory ordering/filtering, connection groups, visible neighbours,
+  and node/link display values travel with the response. Full counts and ranks
+  remain intact. The browser coordinates requests and UI; D3 positions and
+  renders nodes using actual viewport and font measurements.
 - **Ask wiki** retrieves compiled pages, optionally expands semantic results,
   and follows one explicit-link hop. Saved answers require review.
 

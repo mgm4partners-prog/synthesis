@@ -112,6 +112,31 @@ func seedVault(root string) error {
 	if len(notes) < 2 || len(sources) < 1 {
 		return errors.New("browser smoke seed is incomplete")
 	}
+	current, err := os.ReadFile(notes[0].FilePath)
+	if err != nil {
+		return err
+	}
+	page, err := wiki.ParsePage(string(current))
+	if err != nil {
+		return err
+	}
+	page.Body += "\n\nProposed clarification for review."
+	updated, err := wiki.RenderPage(page, []wiki.SourceReference{{Title: sources[0].Title, ContentHash: hash}}, nil)
+	if err != nil {
+		return err
+	}
+	base := sha256.Sum256(current)
+	baseHash := hex.EncodeToString(base[:])
+	proposal, err := ingest.SerialiseProposal(ingest.Proposal{
+		Version: 1, SourceID: sources[0].ID, ContentHash: hash,
+		Changes: []ingest.ProposalChange{{Action: "merge", PageID: &notes[0].ID, BaseContentHash: &baseHash, Markdown: updated}},
+	})
+	if err != nil {
+		return err
+	}
+	if _, err := db.AddProposal(ctx, sources[0].ID, proposal); err != nil {
+		return err
+	}
 	return db.Immediate(ctx, func(conn *sql.Conn) error {
 		for i := 0; i < 51; i++ {
 			sum := sha256.Sum256([]byte(fmt.Sprintf("browser-smoke-discovery-%d", i)))
@@ -211,16 +236,88 @@ func smoke(executable, browser string) error {
 	if err := waitForBrowser(browserCtx, `document.querySelectorAll('#note-list li').length >= 34`); err != nil {
 		return err
 	}
-	if err := waitForBrowser(browserCtx, `document.querySelector('#next-action-button').textContent === 'Set up local AI' && !document.querySelector('#next-action').classList.contains('hidden')`); err != nil {
+	if err := waitForBrowser(browserCtx, `document.querySelector('#next-action-button').textContent === 'Review proposed changes' && !document.querySelector('#next-action').classList.contains('hidden')`); err != nil {
 		return err
 	}
-	if _, err := chromedp.Run(browserCtx, chromedp.Click(chromedp.CSS(`#next-action-button`))); err != nil {
+	if _, err := chromedp.Run(browserCtx, chromedp.Click(chromedp.CSS(`#provider-mode`))); err != nil {
 		return err
 	}
 	if err := waitForBrowser(browserCtx, `document.querySelector('#provider-modal').open && !document.querySelector('#provider-advanced').open && !!document.querySelector('#provider-llm-base').value`); err != nil {
 		return err
 	}
 	if _, err := chromedp.Run(browserCtx, chromedp.Click(chromedp.CSS(`#provider-close`))); err != nil {
+		return err
+	}
+	if _, err := chromedp.Run(browserCtx, chromedp.Click(chromedp.CSS(`#review-open-btn`))); err != nil {
+		return err
+	}
+	if err := waitForBrowser(browserCtx, `document.querySelectorAll('.proposal-change').length === 1 && document.querySelectorAll('.proposal-text-diff .proposal-diff-add').length > 0 && document.querySelector('#proposal-approve').disabled`); err != nil {
+		return err
+	}
+	if _, err := chromedp.Run(browserCtx, chromedp.Evaluate[bool](`(() => {
+		const decision = document.querySelector('.proposal-change-decision');
+		decision.value = 'include'; decision.dispatchEvent(new Event('change'));
+		const body = document.querySelector('.proposal-body-edit');
+		body.value += '\nSaved browser review edit.'; body.dispatchEvent(new Event('input'));
+		return !body.readOnly && !document.querySelector('#proposal-approve').disabled;
+	})()`)); err != nil {
+		return err
+	}
+	if err := waitForBrowser(browserCtx, `document.querySelector('#review-status').textContent === 'Review draft saved locally.'`); err != nil {
+		return err
+	}
+	if err := waitForBrowser(browserCtx, `document.querySelector('.proposal-text-diff').textContent.includes('Saved browser review edit.') && document.querySelector('.proposal-text-diff').getAttribute('aria-busy') === 'false'`); err != nil {
+		return err
+	}
+	if _, err := chromedp.Run(browserCtx, chromedp.Evaluate[bool](`(() => {
+		const originalFetch = window.fetch;
+		window.__previewOriginalFetch = originalFetch;
+		window.__obsoletePreviewStarted = false;
+		window.__obsoletePreviewFinished = false;
+		window.fetch = async (input, options) => {
+			if (String(input).endsWith('/preview') && options?.body?.includes('Obsolete preview.')) {
+				window.__obsoletePreviewStarted = true;
+				const response = await originalFetch(input, {...options, signal: undefined});
+				await new Promise(resolve => setTimeout(resolve, 900));
+				window.__obsoletePreviewFinished = true;
+				return response;
+			}
+			return originalFetch(input, options);
+		};
+		const body = document.querySelector('.proposal-body-edit');
+		body.value = 'Saved browser review edit.\nObsolete preview.';
+		body.dispatchEvent(new Event('input'));
+		return true;
+	})()`)); err != nil {
+		return err
+	}
+	if err := waitForBrowser(browserCtx, `window.__obsoletePreviewStarted`); err != nil {
+		return err
+	}
+	if _, err := chromedp.Run(browserCtx, chromedp.Evaluate[bool](`(() => {
+		const body = document.querySelector('.proposal-body-edit');
+		body.value = 'Saved browser review edit.\nLatest preview.';
+		body.dispatchEvent(new Event('input'));
+		return true;
+	})()`)); err != nil {
+		return err
+	}
+	if err := waitForBrowser(browserCtx, `window.__obsoletePreviewFinished && document.querySelector('.proposal-text-diff').textContent.includes('Latest preview.') && !document.querySelector('.proposal-text-diff').textContent.includes('Obsolete preview.') && document.querySelector('#review-status').textContent === 'Review draft saved locally.'`); err != nil {
+		return err
+	}
+	if _, err := chromedp.Run(browserCtx, chromedp.Evaluate[bool](`(() => { window.fetch = window.__previewOriginalFetch; return true; })()`)); err != nil {
+		return err
+	}
+	if _, err := chromedp.Run(browserCtx, chromedp.Click(chromedp.CSS(`#wiki-nav-btn`))); err != nil {
+		return err
+	}
+	if _, err := chromedp.Run(browserCtx, chromedp.Click(chromedp.CSS(`#review-open-btn`))); err != nil {
+		return err
+	}
+	if err := waitForBrowser(browserCtx, `document.querySelector('#review-status').textContent.includes('restored') && document.querySelector('.proposal-body-edit').value.includes('Saved browser review edit.') && document.querySelector('.proposal-change-decision').value === 'include' && !document.querySelector('#proposal-approve').disabled`); err != nil {
+		return err
+	}
+	if _, err := chromedp.Run(browserCtx, chromedp.Click(chromedp.CSS(`#wiki-nav-btn`))); err != nil {
 		return err
 	}
 	for _, width := range []int{1280, 1050, 900, 781, 780, 650, 561, 560, 375, 320} {
@@ -249,6 +346,9 @@ func smoke(executable, browser string) error {
 	if _, err := chromedp.Run(browserCtx, chromedp.SendKeys(chromedp.CSS(`#search-input`), "operational")); err != nil {
 		return err
 	}
+	if _, err := chromedp.Run(browserCtx, chromedp.Evaluate[bool](`(() => { document.querySelector('#search-input').dispatchEvent(new KeyboardEvent('keydown', {key:'Enter',bubbles:true})); return true; })()`)); err != nil {
+		return err
+	}
 	if err := waitForBrowser(browserCtx, `document.querySelector('#note-list').textContent.includes('Operational fact')`); err != nil {
 		return err
 	}
@@ -262,6 +362,96 @@ func smoke(executable, browser string) error {
 		return err
 	}
 	if err := waitForBrowser(browserCtx, `document.querySelector('#connection-proposals-open').textContent.includes('Review 51 relationship proposals') && !document.querySelector('.connection-group[data-state="proposal"]')`); err != nil {
+		return err
+	}
+	if err := waitForBrowser(browserCtx, `!document.querySelector('#graph-search-context').classList.contains('hidden') && document.querySelectorAll('#graph circle.node').length === 2`); err != nil {
+		return err
+	}
+	if _, err := chromedp.Run(browserCtx, chromedp.Click(chromedp.CSS(`#graph-search-clear`))); err != nil {
+		return err
+	}
+	if err := waitForBrowser(browserCtx, `document.querySelector('#graph-search-context').classList.contains('hidden') && document.querySelectorAll('#graph circle.node').length === 34`); err != nil {
+		return err
+	}
+	if _, err := chromedp.Run(browserCtx, chromedp.Evaluate[bool](`(() => {
+		const slider = document.querySelector('#semantic-neighbours-slider');
+		slider.value = '0'; slider.dispatchEvent(new Event('input'));
+		const input = document.querySelector('#graph-page-filter');
+		input.value = 'Operational'; input.dispatchEvent(new Event('input'));
+		return true;
+	})()`)); err != nil {
+		return err
+	}
+	if err := waitForBrowser(browserCtx, `document.querySelectorAll('#graph-page-list li').length === 1 && document.querySelector('#graph-page-list').textContent.includes('Operational fact') && document.querySelectorAll('#graph .link-explicit').length === 1 && document.querySelector('#graph-page-list').getAttribute('aria-busy') === 'false'`); err != nil {
+		return err
+	}
+	if _, err := chromedp.Run(browserCtx, chromedp.Click(chromedp.CSS(`#graph-page-list button`))); err != nil {
+		return err
+	}
+	if err := waitForBrowser(browserCtx, `document.querySelector('#graph-focus-summary').textContent.includes('1 visible connection') && document.querySelector('#graph-page-list').textContent.includes('Supporting context')`); err != nil {
+		return err
+	}
+	if _, err := chromedp.Run(browserCtx, chromedp.Click(chromedp.CSS(`#graph-focus-clear`))); err != nil {
+		return err
+	}
+	if err := waitForBrowser(browserCtx, `document.querySelector('#graph-focus-context').classList.contains('hidden') && document.querySelectorAll('#graph-page-list li').length === 34`); err != nil {
+		return err
+	}
+	if _, err := chromedp.Run(browserCtx, chromedp.Evaluate[bool](`(() => {
+		const originalFetch = window.fetch;
+		window.__graphOriginalFetch = originalFetch;
+		window.__obsoleteGraphStarted = false;
+		window.__obsoleteGraphFinished = false;
+		window.fetch = async (input, options) => {
+			const url = new URL(input, location.href);
+			if (url.pathname === '/api/graph' && url.searchParams.get('pageQuery') === 'Research') {
+				window.__obsoleteGraphStarted = true;
+				const response = await originalFetch(input, {...options, signal: undefined});
+				await new Promise(resolve => setTimeout(resolve, 900));
+				window.__obsoleteGraphFinished = true;
+				return response;
+			}
+			if (url.pathname === '/api/graph' && url.searchParams.get('pageQuery') === 'Force error') {
+				return new Response(JSON.stringify({error:'Controlled graph failure'}), {status:503});
+			}
+			return originalFetch(input, options);
+		};
+		const input = document.querySelector('#graph-page-filter');
+		input.value = 'Research'; input.dispatchEvent(new Event('input'));
+		return true;
+	})()`)); err != nil {
+		return err
+	}
+	if err := waitForBrowser(browserCtx, `window.__obsoleteGraphStarted`); err != nil {
+		return err
+	}
+	if _, err := chromedp.Run(browserCtx, chromedp.Evaluate[bool](`(() => { const input = document.querySelector('#graph-page-filter'); input.value = 'Supporting'; input.dispatchEvent(new Event('input')); return true; })()`)); err != nil {
+		return err
+	}
+	if err := waitForBrowser(browserCtx, `window.__obsoleteGraphFinished && document.querySelectorAll('#graph-page-list li').length === 1 && document.querySelector('#graph-page-list').textContent.includes('Supporting context')`); err != nil {
+		return err
+	}
+	if _, err := chromedp.Run(browserCtx, chromedp.Evaluate[bool](`(() => { const input = document.querySelector('#graph-page-filter'); input.value = 'Force error'; input.dispatchEvent(new Event('input')); return true; })()`)); err != nil {
+		return err
+	}
+	if err := waitForBrowser(browserCtx, `document.querySelector('#graph-page-count').textContent.includes('unavailable') && document.querySelectorAll('#graph-page-list li').length === 0`); err != nil {
+		return err
+	}
+	if _, err := chromedp.Run(browserCtx, chromedp.Evaluate[bool](`(() => {
+		window.fetch = window.__graphOriginalFetch;
+		const input = document.querySelector('#graph-page-filter'); input.value = ''; input.dispatchEvent(new Event('input'));
+		const filter = document.querySelector('#connection-filter'); filter.value = 'No matching pair'; filter.dispatchEvent(new Event('input'));
+		return true;
+	})()`)); err != nil {
+		return err
+	}
+	if err := waitForBrowser(browserCtx, `document.querySelectorAll('#graph circle.node').length === 34 && document.querySelectorAll('#graph-page-list li').length === 34 && document.querySelectorAll('.connection-row').length === 0 && document.querySelector('#connection-groups').textContent.includes('No matching page pairs.')`); err != nil {
+		return err
+	}
+	if _, err := chromedp.Run(browserCtx, chromedp.Evaluate[bool](`(() => { const input = document.querySelector('#connection-filter'); input.value = 'Operational'; input.dispatchEvent(new Event('input')); return true; })()`)); err != nil {
+		return err
+	}
+	if err := waitForBrowser(browserCtx, `document.querySelectorAll('.connection-row').length === 1 && document.querySelector('#connection-groups').getAttribute('aria-busy') === 'false'`); err != nil {
 		return err
 	}
 	folded, err := chromedp.Run(browserCtx, chromedp.Evaluate[bool](`(() => {

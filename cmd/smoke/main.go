@@ -101,7 +101,16 @@ func smoke(executable string) error {
 	if !ready {
 		return fmt.Errorf("compiled server did not become ready: %s", strings.TrimSpace(logs.String()))
 	}
-	for _, check := range []struct{ Path, Contains string }{{"/", "Synthesis"}, {"/app.bundle.js", "globalThis.d3"}, {"/d3.v7.min.js", "d3"}, {"/style.css", "body"}, {"/api/schema", "Synthesis wiki schema"}, {"/api/verify", "verification"}, {"/api/semantic-index", "complete"}} {
+	for _, check := range []struct{ Path, Contains string }{
+		{"/", "Synthesis"}, {"/app.bundle.js", "createGraphWorkspace"},
+		{"/d3.v7.min.js", "d3"}, {"/graph_renderer.js", "globalThis.d3"},
+		{"/graph_workspace.js", "createGraphWorkspace"},
+		{"/api_client.js", "createApiClient"}, {"/proposal_review.js", "createProposalReview"},
+		{"/discovery_review.js", "createDiscoveryReview"}, {"/ingest_controller.js", "createIngestController"},
+		{"/provider_settings.js", "createProviderSettings"}, {"/source_browser.js", "createSourceBrowser"},
+		{"/style.css", "body"}, {"/api/schema", "Synthesis wiki schema"},
+		{"/api/verify", "verification"}, {"/api/semantic-index", "complete"},
+	} {
 		if err := checkResponse(client, base+check.Path, check.Contains); err != nil {
 			return err
 		}

@@ -265,8 +265,16 @@ func TestGoAssetsLoadAsBrowserModulesWithoutJSRuntime(t *testing.T) {
 		excludes string
 	}{
 		{"/", 200, `/d3.v7.min.js`, ""},
-		{"/app.bundle.js", 200, "globalThis.d3", `from "d3-force"`},
+		{"/app.bundle.js", 200, "createGraphWorkspace", `from "d3-force"`},
 		{"/graph_layout.js", 200, "graphFitTransform", ""},
+		{"/graph_renderer.js", 200, "globalThis.d3", ""},
+		{"/graph_workspace.js", 200, "createGraphWorkspace", ""},
+		{"/api_client.js", 200, "createApiClient", ""},
+		{"/proposal_review.js", 200, "createProposalReview", ""},
+		{"/discovery_review.js", 200, "createDiscoveryReview", ""},
+		{"/ingest_controller.js", 200, "createIngestController", ""},
+		{"/provider_settings.js", 200, "createProviderSettings", ""},
+		{"/source_browser.js", 200, "createSourceBrowser", ""},
 		{"/graph_layout_test.js", 404, "Not found", ""},
 		{"/../go.mod", 404, "Not found", ""},
 	} {

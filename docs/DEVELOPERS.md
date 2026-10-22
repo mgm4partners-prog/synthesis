@@ -36,6 +36,31 @@ real vault data.
 Go tests are collocated as `*_test.go`. Browser JavaScript is served directly;
 no JavaScript runtime, bundler, or generated bundle is required.
 
+`web/app.js` coordinates the shell, reader, search, maintenance actions, and
+workspace navigation. Stateful workflows have explicit factory boundaries:
+
+| Module | Responsibility |
+| ------ | -------------- |
+| `api_client.js` | Requests, operation feedback, and SSE completion checks |
+| `proposal_review.js` | Ingest decisions, edited bodies, draft saves, and approval |
+| `discovery_review.js` | Discovery paging, selection, sweeps, and exact confirmations |
+| `ingest_controller.js` | Source choices, preflight, queues, progress, and cancellation |
+| `provider_settings.js` | Profile forms, diagnostics, secret-field clearing, and usage display |
+| `source_browser.js` | Archived evidence, source selection, and PDF paging |
+| `graph_workspace.js` | Bounded graph-view requests, filters, and connection/directory UI |
+| `graph_renderer.js` | D3 simulation, zoom, focus, labels, and viewport fitting |
+
+Controllers receive explicit services and callbacks; their mutable state stays
+inside the factory. Keep derived knowledge calculations in Go where the API
+supplies them: search results arrive ranked; graph views include filtered nodes,
+links, ordered directories, connection groups, and display values; review diffs
+are calculated by the preview endpoint; and source page counts are aggregated
+in SQLite. Browser preflight improves feedback; Go still validates every request.
+D3 uses the locally served script directly. The server serves `app.js` unchanged
+at the compatibility URL `/app.bundle.js`; it does not rewrite JavaScript imports
+or load the obsolete bundle. Add new modules to both the explicit embed list in
+`main.go` and the static allowlist in `internal/http/static.go`.
+
 ## Quality gates
 
 ```bash
@@ -241,7 +266,8 @@ and add `visibleNeighbours` plus `display` values for radii, suggestion counts,
 and halos. Links add `display` values for force distance/strength and stroke.
 Reviewed links render above suggestions. D3 still handles screen positions,
 zoom, dragging, text measurement, label collisions, and viewport fitting.
-Cancelled graph requests stop between page reads.
+Browser requests are debounced and superseded responses cannot replace newer
+filter state. Cancelled graph requests stop between page reads.
 
 `POST /api/proposals/:id/preview` accepts exactly `{index, body}` for one change
 in a pending proposal. It uses the existing same-origin JSON and ingester

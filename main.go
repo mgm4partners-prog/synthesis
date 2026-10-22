@@ -27,7 +27,9 @@ import (
 	"github.com/The-Strategy-Unit/synthesis/internal/wiki"
 )
 
-//go:embed web/index.html web/style.css web/app.js web/d3.v7.min.js web/graph_layout.js web/ingest_source.js web/provider_readiness.js web/provider_usage.js web/reader_workspace.js web/review_workflow.js web/search_results.js web/semantic_index.js web/ui_shell.js
+//go:embed web/index.html web/style.css web/app.js web/d3.v7.min.js
+//go:embed web/api_client.js web/discovery_review.js web/graph_renderer.js web/graph_workspace.js web/ingest_controller.js web/proposal_review.js web/provider_settings.js web/source_browser.js
+//go:embed web/graph_layout.js web/ingest_source.js web/provider_readiness.js web/provider_usage.js web/reader_workspace.js web/review_workflow.js web/search_results.js web/semantic_index.js web/ui_shell.js
 var browserAssets embed.FS
 
 const usage = "Usage: synthesis [--vault <path>] [--no-open] [--help]"

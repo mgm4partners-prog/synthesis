@@ -3,18 +3,6 @@ function numericScore(result) {
   return Number.isFinite(score) ? score : Number.NEGATIVE_INFINITY;
 }
 
-export function sortSearchResults(results, mode = "semantic") {
-  if (!Array.isArray(results)) return [];
-  if (mode === "keyword") return [...results];
-  return results
-    .map((result, index) => ({ result, index }))
-    .sort((left, right) =>
-      numericScore(right.result) - numericScore(left.result) ||
-      left.index - right.index
-    )
-    .map(({ result }) => result);
-}
-
 export function searchMethodSummary(mode) {
   if (mode === "semantic") {
     return "Semantic search · highest similarity first";
