@@ -2,12 +2,6 @@ function endpointId(endpoint) {
   return endpoint && typeof endpoint === "object" ? endpoint.id : endpoint;
 }
 
-function linkKey(link) {
-  const source = endpointId(link.source);
-  const target = endpointId(link.target);
-  return source < target ? `${source}:${target}` : `${target}:${source}`;
-}
-
 function semanticSimilarity(link) {
   const similarity = Number(link.similarity);
   return Number.isFinite(similarity) ? similarity : -1;
@@ -69,7 +63,7 @@ export function semanticNeighbourLinks(nodes, links, neighboursPerPage) {
     throw new RangeError("Semantic neighbour breadth must be non-negative");
   }
   const nodeIds = new Set(nodes.map((node) => node.id));
-  const incident = new Map(nodes.map((node) => [node.id, []]));
+  const semantic = [];
   const explicit = [];
   for (const link of links) {
     const source = endpointId(link.source);
@@ -81,25 +75,14 @@ export function semanticNeighbourLinks(nodes, links, neighboursPerPage) {
       explicit.push(link);
       continue;
     }
-    incident.get(source)?.push(link);
-    incident.get(target)?.push(link);
+    if (
+      link.kind === "semantic" &&
+      (link.sourceRank <= neighboursPerPage ||
+        link.targetRank <= neighboursPerPage)
+    ) semantic.push(link);
   }
-
-  const selected = new Set();
-  for (const candidates of incident.values()) {
-    candidates.sort((left, right) =>
-      semanticSimilarity(right) - semanticSimilarity(left) ||
-      linkKey(left).localeCompare(linkKey(right))
-    );
-    for (const link of candidates.slice(0, neighboursPerPage)) {
-      selected.add(linkKey(link));
-    }
-  }
-
   return [
-    ...links.filter((link) =>
-      link.kind === "semantic" && selected.has(linkKey(link))
-    ),
+    ...semantic,
     // SVG paints later elements on top. Keep reviewed links above proximity
     // suggestions where unrelated edges cross.
     ...explicit,
@@ -147,26 +130,22 @@ export function graphFocusNodeIds(nodes, links, focusId) {
 
 export function graphNeighbourRows(nodes, links, focusId) {
   const pages = new Map(nodes.map((node) => [node.id, node]));
-  if (!pages.has(focusId)) return [];
-  const neighbours = new Map();
+  const focused = pages.get(focusId);
+  if (!focused) return [];
+  const visible = new Set();
   for (const link of links) {
     const source = endpointId(link.source);
     const target = endpointId(link.target);
     const id = source === focusId ? target : target === focusId ? source : null;
-    if (id === focusId || !pages.has(id)) continue;
-    if (link.kind !== "explicit" && link.kind !== "semantic") continue;
-    if (!neighbours.has(id)) neighbours.set(id, new Set());
-    neighbours.get(id).add(link.kind);
+    if (id !== focusId && pages.has(id)) visible.add(id);
   }
-  return [...neighbours].map(([id, kinds]) => ({
-    id,
-    title: pages.get(id).title,
-    kinds: [...kinds].sort(),
-  })).sort((a, b) =>
-    Number(b.kinds.includes("explicit")) -
-      Number(a.kinds.includes("explicit")) ||
-    a.title.localeCompare(b.title) || a.id - b.id
-  );
+  return (focused.neighbours ?? [])
+    .filter((neighbour) => visible.has(neighbour.id))
+    .map((neighbour) => ({
+      id: neighbour.id,
+      title: pages.get(neighbour.id).title,
+      kinds: [neighbour.kind],
+    }));
 }
 
 // The renderer supplies actual font metrics; long words are split without

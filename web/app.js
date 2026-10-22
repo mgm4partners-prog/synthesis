@@ -4020,6 +4020,8 @@ async function loadGraph() {
       kind: l.kind ?? "semantic",
       similarity: l.similarity,
       relationships: l.relationships,
+      sourceRank: l.sourceRank,
+      targetRank: l.targetRank,
     })).sort((left, right) =>
       Number(left.kind === "explicit") - Number(right.kind === "explicit") ||
       left.source - right.source || left.target - right.target
@@ -4127,17 +4129,12 @@ function renderGraph() {
       return 0.12 + 0.20 * ((sim - minSim) / ((maxSim - minSim) || 1));
     });
 
-  const fullNodeConnectivity = graphNodeConnectivity(
-    rawGraphData.nodes,
-    rawGraphData.links,
-  );
   const visibleNodeConnectivity = graphNodeConnectivity(
     graphData.nodes,
     graphData.links,
   );
   const nodeConnectivity = new Map(graphData.nodes.map((datum) => {
-    const reviewedConnections = fullNodeConnectivity.get(datum.id)
-      ?.reviewedConnections ?? 0;
+    const reviewedConnections = datum.reviewedConnections ?? 0;
     const suggestedConnections = visibleNodeConnectivity.get(datum.id)
       ?.suggestedConnections ?? 0;
     return [datum.id, {

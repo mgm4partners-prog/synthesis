@@ -68,18 +68,34 @@ func (db *DB) ComputeLinks(ctx context.Context, k int) (int, error) {
 		if err != nil {
 			return 0, err
 		}
-		nearest, err := db.FindNearest(ctx, note.ID, values, pool)
-		if err != nil {
-			return 0, err
-		}
 		chosen := map[int64]float64{}
-		for _, neighbour := range nearest {
-			if sharedSource(sources[note.ID], sources[neighbour.ID]) || neighbour.Similarity <= 0 || math.IsNaN(neighbour.Similarity) || math.IsInf(neighbour.Similarity, 0) {
-				continue
+		limit := k*4 + 1 // Leave room for the page itself and same-source neighbours.
+		if limit < 32 {
+			limit = 32
+		}
+		if limit > pool {
+			limit = pool
+		}
+		for limit > 0 {
+			nearest, err := db.FindNearest(ctx, note.ID, values, limit)
+			if err != nil {
+				return 0, err
 			}
-			chosen[neighbour.ID] = neighbour.Similarity
-			if len(chosen) >= k {
+			for _, neighbour := range nearest {
+				if sharedSource(sources[note.ID], sources[neighbour.ID]) || neighbour.Similarity <= 0 || math.IsNaN(neighbour.Similarity) || math.IsInf(neighbour.Similarity, 0) {
+					continue
+				}
+				chosen[neighbour.ID] = neighbour.Similarity
+				if len(chosen) >= k {
+					break
+				}
+			}
+			if len(chosen) >= k || limit == pool {
 				break
+			}
+			limit *= 2
+			if limit > pool {
+				limit = pool
 			}
 		}
 		rankings[note.ID] = chosen

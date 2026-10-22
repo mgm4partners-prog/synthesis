@@ -129,7 +129,13 @@ cleared by a catalogue rebuild.
 - **Hybrid search** combines keyword and semantic results.
 - **Explicit links** come from canonical Markdown and are authoritative.
 - **Semantic edges** are positive, mutual, cross-source nearest neighbours and
-  remain suggestions.
+  remain suggestions. A full rebuild requests bounded nearest batches per page
+  and expands them when same-source pages hide eligible neighbours. The current
+  vector index still scans vectors for exact nearest-neighbour search, so this
+  reduces rows returned rather than the number of distance calculations.
+- **Graph metadata** is derived in Go from the full graph: connection counts and
+  neighbour order travel with the graph response. The browser applies the
+  current breadth and search view, then D3 positions and renders the nodes.
 - **Ask wiki** retrieves compiled pages, optionally expands semantic results,
   and follows one explicit-link hop. Saved answers require review.
 

@@ -1,6 +1,7 @@
 package wiki
 
 import (
+	"fmt"
 	"os"
 	"slices"
 	"sort"
@@ -20,8 +21,16 @@ type GraphSemanticLink struct {
 }
 
 type GraphNode struct {
-	ID    int64  `json:"id"`
-	Title string `json:"title"`
+	ID                   int64            `json:"id"`
+	Title                string           `json:"title"`
+	ReviewedConnections  int              `json:"reviewedConnections"`
+	SuggestedConnections int              `json:"suggestedConnections"`
+	Neighbours           []GraphNeighbour `json:"neighbours,omitempty"`
+}
+
+type GraphNeighbour struct {
+	ID   int64  `json:"id"`
+	Kind string `json:"kind"`
 }
 
 type GraphLink struct {
@@ -30,6 +39,8 @@ type GraphLink struct {
 	Kind          string         `json:"kind"`
 	Similarity    *float64       `json:"similarity,omitempty"`
 	Relationships []Relationship `json:"relationships,omitempty"`
+	SourceRank    int            `json:"sourceRank,omitempty"`
+	TargetRank    int            `json:"targetRank,omitempty"`
 }
 
 type Graph struct {
@@ -52,13 +63,17 @@ func edgePair(left, right int64) [2]int64 {
 	return [2]int64{left, right}
 }
 
+func graphLinkKey(link GraphLink) string {
+	return fmt.Sprintf("%d:%d", link.Source, link.Target)
+}
+
 // BuildGraph includes only links to one unambiguous catalogue title. An
 // unreadable page remains a node but cannot introduce unreviewed edges.
 func BuildGraph(notes []GraphSourceNote, semanticLinks []GraphSemanticLink) Graph {
 	graph := Graph{Nodes: make([]GraphNode, 0, len(notes)), Links: []GraphLink{}}
 	idsByTitle := make(map[string][]int64, len(notes))
 	for _, note := range notes {
-		graph.Nodes = append(graph.Nodes, GraphNode{note.ID, note.Title})
+		graph.Nodes = append(graph.Nodes, GraphNode{ID: note.ID, Title: note.Title})
 		key := strings.ToLower(note.Title)
 		idsByTitle[key] = append(idsByTitle[key], note.ID)
 	}
@@ -119,7 +134,78 @@ func BuildGraph(notes []GraphSourceNote, semanticLinks []GraphSemanticLink) Grap
 		return semanticEdges[i].Target < semanticEdges[j].Target
 	})
 	graph.Links = append(graph.Links, semanticEdges...)
+	graph.addMetadata()
 	return graph
+}
+
+// addMetadata gives each endpoint its own semantic rank. An edge is visible
+// when either endpoint ranks it within the chosen browser breadth.
+func (graph *Graph) addMetadata() {
+	positions := make(map[int64]int, len(graph.Nodes))
+	for i, node := range graph.Nodes {
+		positions[node.ID] = i
+	}
+	semanticByNode := make(map[int64][]int, len(graph.Nodes))
+	for i, link := range graph.Links {
+		source, sourceOK := positions[link.Source]
+		target, targetOK := positions[link.Target]
+		if !sourceOK || !targetOK || source == target {
+			continue
+		}
+		graph.Nodes[source].Neighbours = append(graph.Nodes[source].Neighbours, GraphNeighbour{ID: link.Target, Kind: link.Kind})
+		graph.Nodes[target].Neighbours = append(graph.Nodes[target].Neighbours, GraphNeighbour{ID: link.Source, Kind: link.Kind})
+		switch link.Kind {
+		case "explicit":
+			graph.Nodes[source].ReviewedConnections++
+			graph.Nodes[target].ReviewedConnections++
+		case "semantic":
+			graph.Nodes[source].SuggestedConnections++
+			graph.Nodes[target].SuggestedConnections++
+			semanticByNode[link.Source] = append(semanticByNode[link.Source], i)
+			semanticByNode[link.Target] = append(semanticByNode[link.Target], i)
+		}
+	}
+	for id, indices := range semanticByNode {
+		slices.SortFunc(indices, func(left, right int) int {
+			first, second := graph.Links[left], graph.Links[right]
+			if *first.Similarity > *second.Similarity {
+				return -1
+			}
+			if *first.Similarity < *second.Similarity {
+				return 1
+			}
+			return strings.Compare(graphLinkKey(first), graphLinkKey(second))
+		})
+		for rank, index := range indices {
+			if graph.Links[index].Source == id {
+				graph.Links[index].SourceRank = rank + 1
+			} else {
+				graph.Links[index].TargetRank = rank + 1
+			}
+		}
+	}
+	for i := range graph.Nodes {
+		slices.SortFunc(graph.Nodes[i].Neighbours, func(left, right GraphNeighbour) int {
+			if left.Kind != right.Kind {
+				if left.Kind == "explicit" {
+					return -1
+				}
+				return 1
+			}
+			leftTitle := graph.Nodes[positions[left.ID]].Title
+			rightTitle := graph.Nodes[positions[right.ID]].Title
+			if order := strings.Compare(strings.ToLower(leftTitle), strings.ToLower(rightTitle)); order != 0 {
+				return order
+			}
+			if left.ID < right.ID {
+				return -1
+			}
+			if left.ID > right.ID {
+				return 1
+			}
+			return 0
+		})
+	}
 }
 
 func (graph Graph) Related(id int64) []RelatedPage {
