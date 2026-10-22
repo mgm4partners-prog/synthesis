@@ -195,6 +195,81 @@ func ListDiscoveryViews(ctx context.Context, db *catalogue.DB, status string) ([
 	return discoveryViews(ctx, db, records)
 }
 
+func ValidDiscoveryRelationshipType(value string) bool {
+	return discoveryTypes[value]
+}
+
+type DiscoveryPage struct {
+	Discoveries []DiscoveryView `json:"discoveries"`
+	Total       int             `json:"total"`
+	Limit       int             `json:"limit"`
+	Offset      int             `json:"offset"`
+	Types       []string        `json:"types"`
+}
+
+func SearchDiscoveryViews(ctx context.Context, db *catalogue.DB, search catalogue.DiscoverySearch) (DiscoveryPage, error) {
+	if search.Limit < 1 || search.Limit > 100 || search.Offset < 0 || search.Offset > 100_000 ||
+		search.Status != "open" && search.Status != "all" && search.Status != "pending" && search.Status != "investigating" && search.Status != "confirmed" && search.Status != "rejected" {
+		return DiscoveryPage{}, errors.New("invalid discovery search")
+	}
+	if search.Text != "" {
+		return searchDiscoveryViewsText(ctx, db, search)
+	}
+	records, total, types, err := db.SearchDiscoveries(ctx, search)
+	if err != nil {
+		return DiscoveryPage{}, err
+	}
+	views, err := discoveryViews(ctx, db, records)
+	if err != nil {
+		return DiscoveryPage{}, err
+	}
+	return DiscoveryPage{Discoveries: views, Total: total, Limit: search.Limit, Offset: search.Offset, Types: types}, nil
+}
+
+// Compare the complete displayed text in Go before paging. SQLite LIKE folds
+// ASCII only, and joining the page and source titles is part of this filter.
+func searchDiscoveryViewsText(ctx context.Context, db *catalogue.DB, search catalogue.DiscoverySearch) (DiscoveryPage, error) {
+	notes, sources, err := db.DiscoveryTitleIndex(ctx)
+	if err != nil {
+		return DiscoveryPage{}, err
+	}
+	query := strings.ToLower(search.Text)
+	records, total, types, err := db.FilterDiscoveries(ctx, search, func(record catalogue.DiscoveryRecord) (bool, error) {
+		pageIDs, err := storedDiscoveryIDs(record.PageIDsJSON, "Discovery page IDs", 2, 4)
+		if err != nil {
+			return false, err
+		}
+		sourceIDs, err := storedDiscoveryIDs(record.SourceIDsJSON, "Discovery source IDs", 1, 4096)
+		if err != nil {
+			return false, err
+		}
+		text := []string{record.RelationshipType, record.Explanation, record.Significance}
+		for _, id := range pageIDs {
+			title, found := notes[id]
+			if !found {
+				return false, fmt.Errorf("Discovery %d page %d is missing", record.ID, id)
+			}
+			text = append(text, title)
+		}
+		for _, id := range sourceIDs {
+			title, found := sources[id]
+			if !found {
+				return false, fmt.Errorf("Discovery %d source %d is missing", record.ID, id)
+			}
+			text = append(text, title)
+		}
+		return strings.Contains(strings.ToLower(strings.Join(text, " ")), query), nil
+	})
+	if err != nil {
+		return DiscoveryPage{}, err
+	}
+	views, err := discoveryViews(ctx, db, records)
+	if err != nil {
+		return DiscoveryPage{}, err
+	}
+	return DiscoveryPage{Discoveries: views, Total: total, Limit: search.Limit, Offset: search.Offset, Types: types}, nil
+}
+
 func ReviewDiscovery(ctx context.Context, db *catalogue.DB, id int64, status string) (DiscoveryView, error) {
 	record, err := db.GetDiscovery(ctx, id)
 	if errors.Is(err, sql.ErrNoRows) {

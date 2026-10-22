@@ -5,11 +5,15 @@ import (
 	"errors"
 	"math"
 	"net/http"
+	"net/url"
 	"regexp"
 	"strconv"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/The-Strategy-Unit/synthesis/internal/app"
+	"github.com/The-Strategy-Unit/synthesis/internal/catalogue"
 	"github.com/The-Strategy-Unit/synthesis/internal/provider"
 	"github.com/The-Strategy-Unit/synthesis/internal/wiki"
 )
@@ -158,12 +162,86 @@ func (h Handler) discoveryRoute(w http.ResponseWriter, r *http.Request) (bool, e
 		return true, nil
 	}
 	if r.URL.Path == "/api/discoveries" && r.Method == http.MethodGet {
-		status := r.URL.Query().Get("status")
+		params := r.URL.Query()
+		paged := false
+		for _, key := range []string{"q", "type", "limit", "offset"} {
+			if _, found := params[key]; found {
+				paged = true
+			}
+		}
+		for _, part := range strings.Split(r.URL.RawQuery, "&") {
+			key, _, _ := strings.Cut(part, "=")
+			key, _ = url.QueryUnescape(key)
+			if key == "q" || key == "type" || key == "limit" || key == "offset" {
+				paged = true
+			}
+		}
+		if paged {
+			if len(r.URL.RawQuery) > 2048 {
+				return true, failure(400, "INVALID_INPUT", "Discovery query is too long")
+			}
+			var err error
+			params, err = url.ParseQuery(r.URL.RawQuery)
+			if err != nil {
+				return true, failure(400, "INVALID_INPUT", "Invalid discovery query")
+			}
+			for key, values := range params {
+				if len(values) != 1 || (key != "status" && key != "q" && key != "type" && key != "limit" && key != "offset") {
+					return true, failure(400, "INVALID_INPUT", "Invalid discovery query parameter")
+				}
+			}
+		}
+		status := params.Get("status")
 		if status == "" {
 			status = "open"
 		}
 		if status != "open" && status != "pending" && status != "investigating" && status != "confirmed" && status != "rejected" && status != "all" {
 			return true, failure(400, "INVALID_INPUT", "Invalid discovery status")
+		}
+		if paged {
+			query := strings.TrimSpace(params.Get("q"))
+			if !utf8.ValidString(query) || utf8.RuneCountInString(query) > 200 {
+				return true, failure(400, "INVALID_INPUT", "Discovery filter must contain at most 200 characters")
+			}
+			for _, r := range query {
+				if unicode.IsControl(r) {
+					return true, failure(400, "INVALID_INPUT", "Discovery filter contains a control character")
+				}
+			}
+			relationshipType := params.Get("type")
+			if relationshipType == "all" {
+				relationshipType = ""
+			}
+			if relationshipType != "" && !app.ValidDiscoveryRelationshipType(relationshipType) {
+				return true, failure(400, "INVALID_INPUT", "Invalid discovery relationship type")
+			}
+			limit, offset := 50, 0
+			if value := params.Get("limit"); value != "" {
+				var err error
+				limit, err = strconv.Atoi(value)
+				if err != nil || limit < 1 || limit > 100 {
+					return true, failure(400, "INVALID_INPUT", "Discovery limit must be 1-100")
+				}
+			} else if _, found := params["limit"]; found {
+				return true, failure(400, "INVALID_INPUT", "Discovery limit must be 1-100")
+			}
+			if value := params.Get("offset"); value != "" {
+				var err error
+				offset, err = strconv.Atoi(value)
+				if err != nil || offset < 0 || offset > 100_000 {
+					return true, failure(400, "INVALID_INPUT", "Discovery offset must be 0-100000")
+				}
+			} else if _, found := params["offset"]; found {
+				return true, failure(400, "INVALID_INPUT", "Discovery offset must be 0-100000")
+			}
+			page, err := app.SearchDiscoveryViews(r.Context(), h.DB, catalogue.DiscoverySearch{
+				Status: status, Text: query, RelationshipType: relationshipType, Limit: limit, Offset: offset,
+			})
+			if err != nil {
+				return true, err
+			}
+			writeJSON(w, 200, page)
+			return true, nil
 		}
 		queryStatus := status
 		if status == "open" || status == "all" {

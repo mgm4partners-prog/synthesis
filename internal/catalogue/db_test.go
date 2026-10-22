@@ -3,10 +3,35 @@ package catalogue
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
+
+func TestFilterDiscoveriesHonoursCancellation(t *testing.T) {
+	db, err := Open(context.Background(), t.TempDir(), 64)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	for i := range 2 {
+		_, err := db.conn.ExecContext(context.Background(), `INSERT INTO discoveries(fingerprint,relationship_type,explanation,significance,page_ids_json,page_hashes_json,source_ids_json,production_method,model,confidence) VALUES(?,?,?,?,?,?,?,?,?,?)`, strings.Repeat(string(rune('a'+i)), 64), "supports", "Finding", "Useful", `[1,2]`, `[]`, `[1]`, "test", "test", 0.5)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	_, _, _, err = db.FilterDiscoveries(ctx, DiscoverySearch{Status: "open", Limit: 1}, func(DiscoveryRecord) (bool, error) {
+		cancel()
+		return true, nil
+	})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled scan error = %v", err)
+	}
+}
 
 func TestExistingCatalogueLayoutAndVectorQuery(t *testing.T) {
 	ctx := context.Background()

@@ -87,3 +87,74 @@ func TestDiscoveryBatchRequiresExactCountBoundConfirmation(t *testing.T) {
 		t.Fatalf("repeated batch: %d %+v", status, result)
 	}
 }
+
+func TestDiscoveryListFilteringAndPagination(t *testing.T) {
+	h := readerFixture(t)
+	ctx := context.Background()
+	if err := h.DB.Immediate(ctx, func(conn *sql.Conn) error {
+		for _, item := range []struct {
+			id    int
+			title string
+		}{{2, "München finding"}, {3, "Other finding"}} {
+			if _, err := conn.ExecContext(ctx, `INSERT INTO notes(id,title,file_path) VALUES(?,?,?)`, item.id, item.title, "notes/other"+string(rune('0'+item.id))+".md"); err != nil {
+				return err
+			}
+		}
+		if _, err := conn.ExecContext(ctx, `INSERT INTO sources(id,content_hash,title,source_type,file_path,summary) VALUES(2,?,'Français source','text','sources/other.txt','Summary')`, strings.Repeat("f", 64)); err != nil {
+			return err
+		}
+		for i, item := range []struct {
+			relationship string
+			explanation  string
+			pages        string
+			sources      string
+		}{
+			{"supports", "A finding.", `[1,2]`, `[1]`},
+			{"contradicts", "Another finding.", `[1,3]`, `[2]`},
+			{"supports", "100% close.", `[1,3]`, `[1]`},
+		} {
+			_, err := conn.ExecContext(ctx, `INSERT INTO discoveries(fingerprint,relationship_type,explanation,significance,page_ids_json,page_hashes_json,source_ids_json,production_method,model,confidence) VALUES(?,?,?,?,?,?,?,?,?,?)`, strings.Repeat(string(rune('a'+i)), 64), item.relationship, item.explanation, "Useful comparison.", item.pages, `["`+strings.Repeat("a", 64)+`","`+strings.Repeat("b", 64)+`"]`, item.sources, "cross-source-v4", "test-model", 0.7)
+			if err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	check := func(path string, wantTotal, wantID int) {
+		t.Helper()
+		status, data, _ := response(t, h, http.MethodGet, path, nil)
+		if status != 200 || data["total"] != float64(wantTotal) {
+			t.Fatalf("%s: status=%d data=%v", path, status, data)
+		}
+		items := data["discoveries"].([]any)
+		if len(items) != 1 || items[0].(map[string]any)["id"] != float64(wantID) {
+			t.Fatalf("%s: discoveries=%v", path, items)
+		}
+	}
+	check("/api/discoveries?limit=1&offset=1", 3, 2)
+	check("/api/discoveries?q=M%C3%9CNCHEN", 1, 1)
+	check("/api/discoveries?q=fran%C3%A7ais", 1, 2)
+	check("/api/discoveries?q=%25", 1, 3)
+	check("/api/discoveries?type=contradicts&limit=1", 1, 2)
+	status, legacy, _ := response(t, h, http.MethodGet, "/api/discoveries", nil)
+	if status != 200 || len(legacy) != 1 || len(legacy["discoveries"].([]any)) != 3 {
+		t.Fatalf("legacy response changed: %d %v", status, legacy)
+	}
+	status, legacy, _ = response(t, h, http.MethodGet, "/api/discoveries?ignored=value", nil)
+	if status != 200 || len(legacy) != 1 || len(legacy["discoveries"].([]any)) != 3 {
+		t.Fatalf("legacy query response changed: %d %v", status, legacy)
+	}
+	for _, path := range []string{
+		"/api/discoveries?limit=101", "/api/discoveries?offset=-1",
+		"/api/discoveries?type=unknown", "/api/discoveries?limit=1&limit=2",
+		"/api/discoveries?limit=1&bad=value", "/api/discoveries?q=%GG", "/api/discoveries?%71=%GG",
+		"/api/discoveries?q=" + strings.Repeat("x", 201),
+	} {
+		status, result, _ := response(t, h, http.MethodGet, path, nil)
+		if status != 400 || result["code"] != "INVALID_INPUT" {
+			t.Fatalf("%s: status=%d result=%v", path, status, result)
+		}
+	}
+}

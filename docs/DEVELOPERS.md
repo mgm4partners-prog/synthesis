@@ -191,6 +191,14 @@ rejection, or catalogue rebuild. Trusted batches are the only flow that selects
 all staged wiki changes automatically. Discovery proposals always remain pending
 for human review.
 
+`GET /api/discoveries` retains its unpaged `{discoveries}` response for existing
+callers. Supplying any of `limit`, `offset`, `q` (text), or `type` (relationship
+type) opts into server-side filtering and paging; the response adds `total`,
+`limit`, `offset`, and `types`. The default page size is 50, with a maximum of
+100. The browser keeps explicit batch selection across pages. The confirmation
+phrase still names the exact number selected. Queue badges use the paged
+response's `total`; graph loading does not fetch proposal details.
+
 Browser SSE consumers require a `done` stage before reporting completion. If a
 stream ends earlier, the browser asks the user to check current state before
 retrying; an accepted apply may already have changed the wiki.

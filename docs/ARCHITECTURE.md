@@ -99,7 +99,10 @@ recorded in the catalogue; a pair that still fails remains queued for a later
 attempt.
 Confirmed batches require exact IDs, current page hashes, and `CONFIRM N LINKS`;
 any invalid item aborts the whole batch. Confirmation links pages but does not
-merge or delete them.
+merge or delete them. Discovery lists are filtered and paged by the Go server;
+selection and exact confirmation remain explicit browser actions. The graph
+lists reviewed links and proximity suggestions; its proposal action opens the
+separate review queue.
 
 ## Authoritative and derived state
 
