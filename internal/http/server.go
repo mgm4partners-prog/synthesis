@@ -329,7 +329,7 @@ func (h Handler) route(w http.ResponseWriter, r *http.Request, requestID string)
 	switch r.URL.Path {
 	case "/api/config":
 		_, youtubeError := exec.LookPath(h.Config.YtDlpPath)
-		writeJSON(w, 200, map[string]any{"labelZoomThreshold": 1.5, "semanticNeighbors": 3, "maxSemanticNeighbors": 8, "vaultSwitchEnabled": h.OnVaultSwitch != nil, "youtubeAvailable": youtubeError == nil})
+		writeJSON(w, 200, map[string]any{"labelZoomThreshold": 1.5, "semanticNeighbors": defaultGraphBreadth, "maxSemanticNeighbors": maxGraphBreadth, "vaultSwitchEnabled": h.OnVaultSwitch != nil, "youtubeAvailable": youtubeError == nil})
 		return nil
 	case "/api/status":
 		writeJSON(w, 200, map[string]any{"status": "ok", "version": app.Version})
@@ -357,12 +357,7 @@ func (h Handler) route(w http.ResponseWriter, r *http.Request, requestID string)
 	case "/api/search":
 		return h.search(w, r)
 	case "/api/graph":
-		graph, err := h.loadGraph(ctx)
-		if err != nil {
-			return err
-		}
-		writeJSON(w, 200, graph)
-		return nil
+		return h.graph(w, r)
 	case "/api/semantic-index":
 		status, err := h.DB.SemanticStatus(ctx, nil)
 		if err != nil {

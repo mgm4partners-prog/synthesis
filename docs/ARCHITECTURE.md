@@ -64,6 +64,10 @@ Model output is tainted input. IDs, citations, pages, tokens, links, and
 response shapes are bounded and validated. A proposal never changes the wiki.
 Approval must select exact changes; stale target hashes fail instead of
 overwriting newer knowledge.
+The read-only preview endpoint checks the staged target hash before rendering
+the current page and calculating a bounded line diff. Preview requests do not
+save drafts or change the approval path; edits and decisions still save through
+the existing draft endpoint, and apply revalidates at the mutation boundary.
 
 A manual YouTube queue validates one exact bounded list, holds the ingest gate
 as one job, and prepares its sources sequentially as independent pending
@@ -136,9 +140,10 @@ cleared by a catalogue rebuild.
   and expands them when same-source pages hide eligible neighbours. The current
   vector index still scans vectors for exact nearest-neighbour search, so this
   reduces rows returned rather than the number of distance calculations.
-- **Graph metadata** is derived in Go from the full graph: connection counts and
-  neighbour order travel with the graph response. The browser applies the
-  current breadth and search view, then D3 positions and renders the nodes.
+- **Graph metadata** includes full connection counts and ordered neighbours.
+  The graph API also derives bounded views in Go: breadth, one-hop search
+  context, filtered directories and connection groups, visible neighbours, and
+  node/link display values. Existing full-graph responses remain available.
 - **Ask wiki** retrieves compiled pages, optionally expands semantic results,
   and follows one explicit-link hop. Saved answers require review.
 

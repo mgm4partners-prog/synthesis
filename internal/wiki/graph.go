@@ -1,6 +1,7 @@
 package wiki
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"slices"
@@ -70,6 +71,15 @@ func graphLinkKey(link GraphLink) string {
 // BuildGraph includes only links to one unambiguous catalogue title. An
 // unreadable page remains a node but cannot introduce unreviewed edges.
 func BuildGraph(notes []GraphSourceNote, semanticLinks []GraphSemanticLink) Graph {
+	graph, _ := BuildGraphContext(context.Background(), notes, semanticLinks)
+	return graph
+}
+
+// BuildGraphContext lets superseded browser requests stop between page reads.
+func BuildGraphContext(ctx context.Context, notes []GraphSourceNote, semanticLinks []GraphSemanticLink) (Graph, error) {
+	if err := ctx.Err(); err != nil {
+		return Graph{}, err
+	}
 	graph := Graph{Nodes: make([]GraphNode, 0, len(notes)), Links: []GraphLink{}}
 	idsByTitle := make(map[string][]int64, len(notes))
 	for _, note := range notes {
@@ -79,6 +89,9 @@ func BuildGraph(notes []GraphSourceNote, semanticLinks []GraphSemanticLink) Grap
 	}
 	explicit := map[[2]int64]GraphLink{}
 	for _, note := range notes {
+		if err := ctx.Err(); err != nil {
+			return Graph{}, err
+		}
 		content, err := os.ReadFile(note.FilePath)
 		if err != nil {
 			continue
@@ -135,7 +148,7 @@ func BuildGraph(notes []GraphSourceNote, semanticLinks []GraphSemanticLink) Grap
 	})
 	graph.Links = append(graph.Links, semanticEdges...)
 	graph.addMetadata()
-	return graph
+	return graph, ctx.Err()
 }
 
 // addMetadata gives each endpoint its own semantic rank. An edge is visible

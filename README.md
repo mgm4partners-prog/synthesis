@@ -139,6 +139,11 @@ model output reliable. Cross-source proposals always require human review.
 - Model output is bounded and validated but can still be wrong. Follow the cited
   source before consequential use.
 
+The API offers bounded graph views at `GET /api/graph?view=1` and read-only
+review diffs at `POST /api/proposals/:id/preview`. Both run in Go without an AI
+provider. Previews neither save drafts nor apply wiki changes, and existing
+full-graph responses remain compatible. See the [API details](docs/DEVELOPERS.md#api-index).
+
 ![A focused HACA graph showing reviewed links, search context, and connected pages](docs/assets/synthesis-connections.png)
 
 ## Vault, backup, and recovery

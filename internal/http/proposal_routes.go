@@ -14,7 +14,7 @@ import (
 	"github.com/The-Strategy-Unit/synthesis/internal/provider"
 )
 
-var proposalPath = regexp.MustCompile(`^/api/proposals/(\d+)(?:/(draft|reject|approve|reprocess))?$`)
+var proposalPath = regexp.MustCompile(`^/api/proposals/(\d+)(?:/(draft|reject|approve|reprocess|preview))?$`)
 
 func proposalError(err error) error {
 	if errors.Is(err, app.ErrProposalNotFound) {
@@ -25,6 +25,9 @@ func proposalError(err error) error {
 	}
 	if errors.Is(err, app.ErrProposalStale) {
 		return failure(409, "PROPOSAL_STALE", strings.TrimPrefix(err.Error(), "ingest proposal is stale: ")+". Reprocess it against the current wiki before reviewing it again.")
+	}
+	if errors.Is(err, app.ErrProposalPreview) {
+		return failure(400, "INVALID_PROPOSAL_PREVIEW", strings.TrimPrefix(err.Error(), "invalid ingest proposal preview: "))
 	}
 	if errors.Is(err, app.ErrProposalApproval) {
 		return failure(400, "INVALID_PROPOSAL_APPROVAL", strings.TrimPrefix(err.Error(), "invalid ingest proposal approval: "))
@@ -84,6 +87,9 @@ func (h Handler) proposalRoute(w http.ResponseWriter, r *http.Request, requestID
 		}
 		writeJSON(w, 200, map[string]any{"proposal": view})
 		return true, nil
+	}
+	if match[2] == "preview" && r.Method == http.MethodPost {
+		return true, h.previewProposal(w, r, id)
 	}
 	if match[2] == "draft" && r.Method == http.MethodPut {
 		if err := h.requireIngester(r); err != nil {

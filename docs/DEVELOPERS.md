@@ -154,7 +154,7 @@ authoritative.
 | Provider    | `GET /api/provider`, `/provider/readiness`, `/provider/usage`; `POST /api/provider`, `/provider/diagnose`                                                                  |
 | Wiki        | `GET /api/notes`, `/notes/:id`, `/sources`, `/sources/:id`, `/sources/:id/content`, `/search`, `/graph`, `/lint`; `POST /api/lint/analyze`, `/query`, `/query/save`        |
 | Ingest      | `POST /api/ingest`, `/ingest/file`, `/ingest/playlist`, `/ingest/queue`, `/ingest/batch`, `/ingest/undo`                                                                   |
-| Proposals   | `GET /api/proposals`, `/api/proposals/:id`; `PUT /api/proposals/:id/draft`; `POST /api/proposals/:id/approve`, `/api/proposals/:id/reject`, `/api/proposals/:id/reprocess` |
+| Proposals   | `GET /api/proposals`, `/api/proposals/:id`; `PUT /api/proposals/:id/draft`; `POST /api/proposals/:id/approve`, `/api/proposals/:id/reject`, `/api/proposals/:id/reprocess`, `/api/proposals/:id/preview` |
 | Discoveries | `GET /api/discoveries`, `/api/discoveries/:id`; `POST /api/discoveries/generate`, `/api/discoveries/batch`, `/api/discoveries/:id/investigate`, `/confirm`, `/reject`      |
 
 Mutation bodies require JSON except `/api/ingest/file`, which requires multipart
@@ -213,11 +213,50 @@ Search accepts `mode=keyword|semantic|hybrid`; hybrid is the API default.
 Semantic mode returns `409 SEMANTIC_INDEX_INCOMPLETE` until the current index is
 complete. Scores rank results within a query and are not probabilities.
 
-`GET /api/graph` retains its nodes and links and adds server-derived metadata:
-each node has `reviewedConnections`, `suggestedConnections`, and ordered
-`neighbours`; semantic links have `sourceRank` and `targetRank`. The browser
-shows an edge when either endpoint ranks it within the selected suggestion
-breadth. D3 still handles positions, zoom, and rendering.
+`GET /api/graph` without `view` retains the existing full `{nodes, links}`
+response: nodes have full `reviewedConnections`, `suggestedConnections`, and
+ordered `neighbours`; semantic links have `sourceRank` and `targetRank`.
+
+`GET /api/graph?view=1` calculates the browser view in Go. Its optional query
+parameters are exact, single-valued, and validated before catalogue access:
+
+| Parameter | Bounds and behaviour |
+| --------- | -------------------- |
+| `breadth` | Integer 0–8; default 3; an edge survives if either endpoint ranks it within this breadth |
+| `matches` | Up to 20 unique positive safe-integer page IDs, comma-separated; includes one directly connected hop after breadth filtering; an empty value produces an empty search view |
+| `focus` | One positive safe-integer page ID; a missing or invisible page clears focus |
+| `pageQuery` | Up to 500 UTF-16 characters; filters the directory by title |
+| `connectionQuery` | Up to 500 UTF-16 characters; filters full-graph page pairs by title or explanation |
+
+The complete encoded query is limited to 16 KiB. Unknown options, duplicates,
+invalid UTF-8, and invalid values return `400 INVALID_INPUT`. Omitted `matches`
+shows the full graph at the selected breadth, including isolated pages.
+
+The view response contains `nodes`, `links`, `matchedIds`, nullable `focusId`,
+`focusConnections`, `directory: {rows, total}`, and `connectionGroups`. The
+ordered, filtered directory preserves reviewed-neighbour priority when focused;
+the overview places search matches first. Each connection group reports a total
+and at most 40 matching rows from the full graph. Nodes retain their full counts
+and add `visibleNeighbours` plus `display` values for radii, suggestion counts,
+and halos. Links add `display` values for force distance/strength and stroke.
+Reviewed links render above suggestions. D3 still handles screen positions,
+zoom, dragging, text measurement, label collisions, and viewport fitting.
+Cancelled graph requests stop between page reads.
+
+`POST /api/proposals/:id/preview` accepts exactly `{index, body}` for one change
+in a pending proposal. It uses the existing same-origin JSON and ingester
+checks, the 1 MiB request limit, and the 20,000-character draft-body bound.
+Empty edited bodies can be previewed; approval still requires valid content.
+The response is `{preview: {currentHtml, diff}}`, where each diff entry has
+`kind: same|add|remove` and `text`. Current HTML uses the normal safe renderer.
+The Go line diff normalises line endings and uses the previous bounded LCS
+algorithm, falling back to complete removal/addition above 25,600 comparisons.
+A missing proposal returns `PROPOSAL_NOT_FOUND`; a reviewed proposal returns
+`PROPOSAL_NOT_PENDING`; invalid preview values return `INVALID_PROPOSAL_PREVIEW`.
+Existing-page previews recheck the exact staged page hash and return
+`409 PROPOSAL_STALE` if it changed or disappeared. This endpoint saves nothing,
+uses no provider, and never substitutes for approval's mutation-time checks.
+Draft saving and exact approval/confirmation semantics remain unchanged.
 
 `GET /api/notes/:id` adds `evidenceSummary` with claim, source, explicit-link,
 and semantic-link counts. Its sources and the proposal review changes include
