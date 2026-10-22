@@ -161,6 +161,12 @@ Mutation bodies require JSON except `/api/ingest/file`, which requires multipart
 form data. Ingest and approval use SSE. Errors expose only a safe `error`,
 `code`, and `requestId`; diagnostics stay server-side.
 
+`GET /api/config` includes `youtubeAvailable`, a local executable lookup for
+the configured `yt-dlp`. The browser uses it to stop a YouTube submission early
+when the helper is missing; source validation remains authoritative on the
+server. The onboarding action counts sources with at least one compiled page,
+so a staged source does not appear as applied.
+
 Before application composition, local startup without `SYNTHESIS_VAULT` serves a
 temporary same-origin chooser. Its `/api/vault/browse`, `/open`, and `/default`
 routes exist only on loopback while no vault is open; they are not part of the

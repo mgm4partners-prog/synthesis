@@ -40,7 +40,6 @@ import {
 import {
   discoveryBatchConfirmation,
   discoveryCoverageSummary,
-  discoveryMatchesFilter,
   ingestProgress,
   MAX_DISCOVERY_BATCH_ITEMS,
   REVIEW_DECISIONS,
@@ -51,7 +50,7 @@ import {
 import {
   ollamaPreset,
   providerCapabilities,
-  providerEmptyState,
+  nextActionPresentation,
   providerPresentation,
   searchAvailabilityPresentation,
 } from "./provider_readiness.js";
@@ -71,6 +70,7 @@ let uiConfig = {
   semanticNeighbors: 3,
   maxSemanticNeighbors: 8,
   vaultSwitchEnabled: false,
+  youtubeAvailable: null,
 };
 
 // --- Application shell ---
@@ -180,7 +180,9 @@ function setShellQueueCount(id, count, singular, plural) {
 addSourceButton.addEventListener("click", () => {
   updateShell({ type: "toggle-source" });
   if (shellState.sourceOpen) {
-    queueMicrotask(() => document.getElementById("ingest-input").focus());
+    queueMicrotask(() =>
+      document.querySelector('[data-source-choice="file"]').focus()
+    );
   }
 });
 
@@ -272,6 +274,7 @@ function applyConfig() {
     "hidden",
     !uiConfig.vaultSwitchEnabled,
   );
+  renderIngestMode();
 }
 
 // --- API helpers ---
@@ -522,9 +525,11 @@ vaultSwitchConfirm.addEventListener("click", async () => {
 async function refreshShellCounts() {
   const [reviews, discoveries] = await Promise.allSettled([
     api("proposals"),
-    api("discoveries"),
+    api("discoveries?limit=1"),
   ]);
   if (reviews.status === "fulfilled") {
+    pendingReviewCount = reviews.value.proposals?.length ?? 0;
+    renderNextAction();
     setShellQueueCount(
       "review-count",
       reviews.value.proposals?.length ?? 0,
@@ -533,12 +538,14 @@ async function refreshShellCounts() {
     );
   }
   if (discoveries.status === "fulfilled") {
+    pendingDiscoveryCount = discoveries.value.total ?? 0;
     setShellQueueCount(
       "discoveries-count",
-      discoveries.value.discoveries?.length ?? 0,
+      pendingDiscoveryCount,
       "open synthesis proposal",
       "open synthesis proposals",
     );
+    renderConnectionProposalAction();
   }
 }
 
@@ -810,6 +817,10 @@ undoIngestButton.addEventListener("click", undoIngest);
 // --- State ---
 
 let currentNotes = [];
+let appliedSourceCount = null;
+let connectionsExplored = false;
+let pendingReviewCount = 0;
+let pendingDiscoveryCount = 0;
 let graphData = { nodes: [], links: [] };
 let rawGraphData = { nodes: [], links: [] };
 let graphSearch = null;
@@ -827,6 +838,7 @@ let graphUnavailable = false;
 async function loadNoteList() {
   const data = await api("notes");
   currentNotes = data.notes ?? [];
+  void refreshAppliedSourceCount();
   const list = document.getElementById("note-list");
   const pageCount = document.getElementById("page-count");
   document.getElementById("note-list-heading").textContent = "Wiki pages";
@@ -835,7 +847,6 @@ async function loadNoteList() {
   searchMethod.classList.add("hidden");
   const emptyHeading = readerEmpty.querySelector("h2");
   const emptyCopy = readerEmpty.querySelector("h2 + p");
-  const emptyAction = document.getElementById("reader-add-source");
   list.replaceChildren();
   pageCount.textContent = String(currentNotes.length);
   pageCount.setAttribute(
@@ -851,14 +862,12 @@ async function loadNoteList() {
     emptyHeading.textContent = "Build a source-grounded wiki";
     emptyCopy.textContent =
       "Add a source, review the proposed changes, then read the compiled knowledge here.";
-    emptyAction.textContent = "Add your first source";
     return;
   }
 
   emptyHeading.textContent = "Select a wiki page";
   emptyCopy.textContent =
     "Read the durable synthesis, then inspect its supporting claims, sources, and connections without losing context.";
-  emptyAction.textContent = "Add another source";
 
   const notes = [...currentNotes].sort((a, b) =>
     a.title.localeCompare(b.title)
@@ -883,7 +892,10 @@ const pageViewButton = document.getElementById("page-view-btn");
 const connectionsViewButton = document.getElementById("connections-view-btn");
 const readerPanel = document.getElementById("reader-panel");
 const readerEmpty = document.getElementById("reader-empty");
-const readerAddSourceButton = document.getElementById("reader-add-source");
+const nextAction = document.getElementById("next-action");
+const nextActionTitle = document.getElementById("next-action-title");
+const nextActionDetail = document.getElementById("next-action-detail");
+const nextActionButton = document.getElementById("next-action-button");
 const noteContent = document.getElementById("note-content");
 const evidencePanel = document.getElementById("evidence-panel");
 const evidenceContent = document.getElementById("evidence-content");
@@ -898,8 +910,25 @@ const wikiWorkspace = document.getElementById("wiki-workspace");
 const reviewWorkspace = document.getElementById("review-workspace");
 const wikiNavigationButton = document.getElementById("wiki-nav-btn");
 const reviewNavigationButton = document.getElementById("review-open-btn");
+const connectionsNavigationButton = document.getElementById(
+  "discoveries-open-btn",
+);
 let readerState = initialReaderState();
 let primaryWorkspace = "wiki";
+
+function renderWorkspaceNavigation() {
+  const reviewing = primaryWorkspace === "review";
+  const connections = !reviewing && readerState.view === "connections";
+  for (const [button, active] of [
+    [wikiNavigationButton, !reviewing && !connections],
+    [reviewNavigationButton, reviewing],
+    [connectionsNavigationButton, connections],
+  ]) {
+    button.classList.toggle("active", active);
+    if (active) button.setAttribute("aria-current", "page");
+    else button.removeAttribute("aria-current");
+  }
+}
 
 function resizeGraphViewport() {
   if (
@@ -943,16 +972,10 @@ function renderPrimaryWorkspace() {
   const reviewing = primaryWorkspace === "review";
   wikiWorkspace.classList.toggle("hidden", reviewing);
   reviewWorkspace.classList.toggle("hidden", !reviewing);
-  wikiNavigationButton.classList.toggle("active", !reviewing);
-  reviewNavigationButton.classList.toggle("active", reviewing);
+  renderWorkspaceNavigation();
   if (reviewing) {
     if (graphMaximized) setGraphMaximized(false);
-    wikiNavigationButton.removeAttribute("aria-current");
-    reviewNavigationButton.setAttribute("aria-current", "page");
     simulation?.stop();
-  } else {
-    reviewNavigationButton.removeAttribute("aria-current");
-    wikiNavigationButton.setAttribute("aria-current", "page");
   }
 }
 
@@ -997,6 +1020,7 @@ function renderReaderWorkspace() {
   connectionsViewButton.classList.toggle("active", !pageVisible);
   connectionsViewButton.setAttribute("aria-pressed", String(!pageVisible));
   workspaceTitle.textContent = pageVisible ? "Compiled wiki" : "Connections";
+  renderWorkspaceNavigation();
 
   if (pageVisible) simulation?.stop();
   else queueMicrotask(renderGraph);
@@ -1025,6 +1049,8 @@ pageViewButton.addEventListener("click", () => {
   updateReader({ type: "show-page" });
 });
 connectionsViewButton.addEventListener("click", () => {
+  connectionsExplored = true;
+  renderNextAction();
   graphAutoFitPending = true;
   updateReader({ type: "show-connections" });
   requestAnimationFrame(() =>
@@ -1050,11 +1076,47 @@ evidenceClose.addEventListener("click", () => {
   updateReader({ type: "hide-evidence" });
   evidenceToggle.focus();
 });
-readerAddSourceButton.addEventListener("click", () => {
-  if (providerEmptyState(providerState.phase).action === "add-source") {
-    addSourceButton.click();
-  } else {
-    openProviderModal();
+function renderNextAction() {
+  const presentation = nextActionPresentation(
+    providerState,
+    appliedSourceCount,
+    connectionsExplored,
+    pendingReviewCount,
+  );
+  nextAction.classList.toggle("hidden", !presentation);
+  if (!presentation) return;
+  nextActionTitle.textContent = presentation.title;
+  nextActionDetail.textContent = presentation.detail;
+  nextActionButton.textContent = presentation.label;
+  nextActionButton.dataset.action = presentation.action;
+}
+
+async function refreshAppliedSourceCount() {
+  try {
+    const data = await api("sources");
+    appliedSourceCount = (data.sources ?? []).filter((source) =>
+      source.pageCount > 0
+    ).length;
+    renderNextAction();
+  } catch {
+    // Reading the wiki stays available if source counts cannot be loaded.
+  }
+}
+
+nextActionButton.addEventListener("click", () => {
+  switch (nextActionButton.dataset.action) {
+    case "provider":
+      void openProviderModal(nextActionButton);
+      break;
+    case "source":
+      addSourceButton.click();
+      break;
+    case "review":
+      void openReviewWorkspace();
+      break;
+    case "connections":
+      connectionsViewButton.click();
+      break;
   }
 });
 wikiNavigationButton.addEventListener("click", () => {
@@ -1220,6 +1282,9 @@ const proposalDecisionSummary = document.getElementById(
 const proposalSourceInspect = document.getElementById(
   "proposal-source-inspect",
 );
+const reviewComplete = document.getElementById("review-complete");
+const reviewExplore = document.getElementById("review-explore");
+const reviewAddSource = document.getElementById("review-add-source");
 let selectedProposalId = null;
 let selectedProposalSourceId = null;
 let proposalBusy = false;
@@ -1413,13 +1478,19 @@ function proposalChangeItem(change, index, source) {
   item.className = "proposal-change";
   item.dataset.changeIndex = String(index);
   item.dataset.decision = REVIEW_DECISIONS.pending;
+  item.dataset.pageTitle = change.page.title;
+  item.dataset.action = change.action;
 
   const heading = document.createElement("div");
   heading.className = "proposal-change-heading";
   const action = document.createElement("span");
   action.className = "proposal-action";
   action.dataset.action = change.action;
-  action.textContent = change.action;
+  action.textContent = {
+    new: "Create a page",
+    merge: "Update a page",
+    contradict: "Record a disagreement",
+  }[change.action] ?? change.action;
   const title = document.createElement("strong");
   title.textContent = change.page.title;
   const type = document.createElement("small");
@@ -1453,7 +1524,7 @@ function proposalChangeItem(change, index, source) {
     const currentPanel = document.createElement("section");
     currentPanel.className = "proposal-version proposal-version-current";
     const currentHeading = document.createElement("h4");
-    currentHeading.textContent = "Current durable page";
+    currentHeading.textContent = "Current content";
     const currentMarkdown = document.createElement("div");
     currentMarkdown.className = "proposal-rendered-body";
     currentMarkdown.textContent = "Loading current page...";
@@ -1484,13 +1555,21 @@ function proposalChangeItem(change, index, source) {
         `Current page could not be loaded: ${error.message}`;
     });
   }
+  if (!change.pageId) {
+    const currentPanel = document.createElement("section");
+    currentPanel.className = "proposal-version proposal-version-current";
+    const currentHeading = document.createElement("h4");
+    currentHeading.textContent = "Current content";
+    const empty = document.createElement("p");
+    empty.textContent = "No wiki page exists yet.";
+    currentPanel.append(currentHeading, empty);
+    comparison.appendChild(currentPanel);
+  }
 
   const proposedPanel = document.createElement("section");
   proposedPanel.className = "proposal-version proposal-version-proposed";
   const proposedHeading = document.createElement("h4");
-  proposedHeading.textContent = change.pageId
-    ? "Proposed evolved page"
-    : "Proposed new durable page";
+  proposedHeading.textContent = "Proposed content";
   const proposedBody = document.createElement("textarea");
   proposedBody.className = "proposal-body-edit";
   proposedBody.value = change.page.body;
@@ -1617,6 +1696,8 @@ async function loadPendingProposals(preferredId) {
     "pending review",
     "pending reviews",
   );
+  pendingReviewCount = proposals.length;
+  renderNextAction();
   for (const proposal of proposals) {
     const item = document.createElement("li");
     const button = document.createElement("button");
@@ -1651,6 +1732,7 @@ async function loadPendingProposals(preferredId) {
 
 async function openReviewWorkspace(preferredId, updateHistory = true) {
   setPrimaryWorkspace("review", updateHistory);
+  reviewComplete.classList.add("hidden");
   const finishOperation = beginOperation(
     "Loading the review queue…",
     reviewStatus,
@@ -1682,11 +1764,33 @@ async function approveSelectedProposal() {
     reviewStatus.textContent = "Included changes must contain page content.";
     return;
   }
+  const choices = [...proposalChanges.querySelectorAll(".proposal-change")]
+    .map((item) => {
+      const action = item.querySelector(".proposal-action")?.textContent ??
+        "Change";
+      const decision = item.dataset.decision === REVIEW_DECISIONS.include
+        ? "Include"
+        : "Exclude";
+      return `${decision}: ${action} “${item.dataset.pageTitle}”`;
+    });
+  const confirmed = await confirmOperation({
+    title: "Apply these reviewed choices?",
+    description:
+      `${choices.join("\n")}\n\n${summary.include} included change${
+        summary.include === 1 ? "" : "s"
+      } will update the wiki using the Proposed content shown. ` +
+      `${summary.exclude} excluded change${summary.exclude === 1 ? "" : "s"} will not be applied.`,
+    actionLabel: "Apply reviewed changes",
+  });
+  if (!confirmed) return;
   setProposalBusy(true);
   const finishOperation = beginOperation(
     "Applying reviewed changes…",
     reviewStatus,
   );
+  let wikiChanged = false;
+  reviewExplore.classList.add("hidden");
+  reviewAddSource.classList.add("button-primary");
   try {
     reviewStatus.textContent = "Saving the final review draft...";
     await flushProposalDraft();
@@ -1716,6 +1820,7 @@ async function approveSelectedProposal() {
         done: "Approval complete.",
       };
       reviewStatus.textContent = labels[data.stage] ?? data.error ?? data.stage;
+      if (data.stage === "integrated") wikiChanged = true;
       if (data.stage === "discoveries" && data.discoveries?.length) {
         await openDiscoveriesModal(data.discoveries[0].id);
       }
@@ -1724,8 +1829,18 @@ async function approveSelectedProposal() {
     await loadNoteList();
     await loadGraph();
     await loadPendingProposals();
+    await refreshAppliedSourceCount();
+    reviewExplore.classList.toggle("hidden", appliedSourceCount < 2);
+    reviewAddSource.classList.toggle("button-primary", appliedSourceCount < 2);
+    reviewStatus.textContent = "The wiki changed using your reviewed choices.";
+    reviewComplete.classList.remove("hidden");
   } catch (error) {
-    reviewStatus.textContent = error.message;
+    reviewStatus.textContent = error.code === "INCOMPLETE_STREAM" && wikiChanged
+      ? "Reviewed changes were applied, but completion could not be confirmed. Check the wiki and review queue before retrying."
+      : wikiChanged
+      ? `The wiki changed, but a later refresh failed: ${error.message}`
+      : error.message;
+    reviewComplete.classList.toggle("hidden", !wikiChanged);
   } finally {
     finishOperation();
     setProposalBusy(false);
@@ -1813,12 +1928,23 @@ proposalReject.addEventListener("click", rejectSelectedProposal);
 proposalSourceInspect.addEventListener("click", () => {
   if (selectedProposalSourceId) openSourcesModal(selectedProposalSourceId);
 });
+reviewAddSource.addEventListener("click", () => {
+  addSourceButton.click();
+});
+reviewExplore.addEventListener("click", () => {
+  showWikiWorkspace();
+  connectionsViewButton.click();
+});
 
 // --- Reviewed discoveries ---
 
 const discoveriesModal = document.getElementById("discoveries-modal");
 const discoveriesStatus = document.getElementById("discoveries-status");
 const discoveriesList = document.getElementById("discoveries-list");
+const discoveryPagination = document.getElementById("discovery-pagination");
+const discoveryPreviousPage = document.getElementById("discovery-previous-page");
+const discoveryNextPage = document.getElementById("discovery-next-page");
+const discoveryPagePosition = document.getElementById("discovery-page-position");
 const discoveryDetail = document.getElementById("discovery-detail");
 const discoveryInvestigate = document.getElementById(
   "discovery-investigate",
@@ -1867,6 +1993,11 @@ let selectedDiscoveryId = null;
 let selectedDiscoveryStatus = null;
 let openDiscoveries = [];
 let filteredDiscoveries = [];
+let discoveryPageOffset = 0;
+let discoveryPageTotal = 0;
+const discoveryPageSize = 50;
+let discoveryLoadSequence = 0;
+let discoveryFilterTimer = null;
 let discoveryBusy = false;
 let discoveryBatchSnapshot = null;
 const selectedDiscoveryIds = new Set();
@@ -1897,6 +2028,10 @@ function updateDiscoveryControls() {
   discoveryBatchCancel.disabled = discoveryBusy;
   discoverySelectFiltered.disabled = discoveryBusy ||
     filteredDiscoveries.length === 0;
+  discoveryPreviousPage.disabled = discoveryBusy || discoveryPageOffset === 0;
+  discoveryNextPage.disabled = discoveryBusy ||
+    discoveryPageOffset + discoveryPageSize >= discoveryPageTotal ||
+    discoveryPageOffset + discoveryPageSize > 100_000;
   discoveryClearSelection.disabled = discoveryBusy || selectionCount === 0;
   discoveryBatchReject.disabled = discoveryBusy || selectionCount === 0;
   discoveryBatchConfirm.disabled = discoveryBusy || selectionCount === 0;
@@ -1961,16 +2096,19 @@ function discoveryPageButton(page) {
 
 function discoverySourceItem(source) {
   const item = document.createElement("li");
+  const local = document.createElement("button");
+  local.type = "button";
+  local.textContent = `Read archived source: ${source.title}`;
+  local.addEventListener("click", () => void openSourcesModal(source.id));
+  item.appendChild(local);
   const sourceUrl = safeSourceUrl(source.sourceUrl);
   if (sourceUrl) {
     const link = document.createElement("a");
     link.href = sourceUrl;
     link.target = "_blank";
     link.rel = "noopener noreferrer";
-    link.textContent = source.title;
+    link.textContent = "Open original online";
     item.appendChild(link);
-  } else {
-    item.textContent = source.title;
   }
   return item;
 }
@@ -1980,8 +2118,10 @@ function showDiscovery(discovery) {
   selectedDiscoveryStatus = discovery.status;
   document.getElementById("discovery-relationship").textContent =
     discoveryKindLabel(discovery);
-  document.getElementById("discovery-review-state").textContent = discovery
-    .status;
+  document.getElementById("discovery-review-state").textContent =
+    discovery.status === "investigating"
+      ? "Marked for investigation · still a proposal"
+      : "Awaiting your review · no wiki link yet";
   document.getElementById("discovery-explanation").textContent = discovery
     .explanation;
   document.getElementById("discovery-significance").textContent = discovery
@@ -1989,7 +2129,7 @@ function showDiscovery(discovery) {
   document.getElementById("discovery-confidence").textContent =
     `Model confidence: ${
       Math.round(discovery.confidence * 100)
-    }% · ${discovery.productionMethod} · ${discovery.model}. This is not evidential certainty.`;
+    }% · ${discovery.productionMethod} · ${discovery.model}. This is a model self-rating, not factual certainty.`;
   document.getElementById("discovery-pages").replaceChildren(
     ...discovery.pages.map(discoveryPageButton),
   );
@@ -2036,14 +2176,14 @@ async function loadDiscoveryDetail(discoveryId, button) {
   }
 }
 
-function refreshDiscoveryTypeFilter() {
+function refreshDiscoveryTypeFilter(types) {
   const current = discoveryFilterType.value;
   const options = [
     Object.assign(document.createElement("option"), {
       value: "all",
       textContent: "All relationships",
     }),
-    ...[...new Set(openDiscoveries.map((item) => item.relationshipType))]
+    ...types
       .sort()
       .map((relationshipType) =>
         Object.assign(document.createElement("option"), {
@@ -2059,13 +2199,7 @@ function refreshDiscoveryTypeFilter() {
 }
 
 function renderDiscoveryList(preferredId) {
-  filteredDiscoveries = openDiscoveries.filter((discovery) =>
-    discoveryMatchesFilter(
-      discovery,
-      discoveryFilterText.value,
-      discoveryFilterType.value,
-    )
-  );
+  filteredDiscoveries = openDiscoveries;
   discoveriesList.replaceChildren();
   for (const discovery of filteredDiscoveries) {
     const item = document.createElement("li");
@@ -2100,11 +2234,14 @@ function renderDiscoveryList(preferredId) {
     item.append(checkbox, button);
     discoveriesList.appendChild(item);
   }
+  discoveryPagination.classList.toggle("hidden", discoveryPageTotal <= discoveryPageSize);
+  discoveryPagePosition.textContent = discoveryPageTotal === 0 ? "No proposals" :
+    `${discoveryPageOffset + 1}–${Math.min(discoveryPageOffset + discoveryPageSize, discoveryPageTotal)} of ${discoveryPageTotal}`;
   if (filteredDiscoveries.length === 0) {
     selectedDiscoveryId = null;
     selectedDiscoveryStatus = null;
     discoveryDetail.classList.add("hidden");
-    discoveriesStatus.textContent = openDiscoveries.length === 0
+    discoveriesStatus.textContent = pendingDiscoveryCount === 0
       ? "No open synthesis proposals. Compare all sources after adding evidence."
       : "No synthesis proposals match the current filter.";
     updateDiscoveryControls();
@@ -2126,21 +2263,44 @@ function renderDiscoveryList(preferredId) {
   updateDiscoveryControls();
 }
 
-async function loadDiscoveries(preferredId) {
+async function loadDiscoveries(preferredId, refreshCount = false) {
+  const sequence = ++discoveryLoadSequence;
   discoveriesStatus.textContent = "Loading open synthesis proposals...";
-  const data = await api("discoveries");
-  openDiscoveries = data.discoveries ?? [];
-  const openIds = new Set(openDiscoveries.map((discovery) => discovery.id));
-  for (const id of selectedDiscoveryIds) {
-    if (!openIds.has(id)) selectedDiscoveryIds.delete(id);
+  const params = new URLSearchParams({
+    limit: String(discoveryPageSize),
+    offset: String(discoveryPageOffset),
+  });
+  if (discoveryFilterText.value.trim()) {
+    params.set("q", discoveryFilterText.value.trim());
   }
-  setShellQueueCount(
-    "discoveries-count",
-    openDiscoveries.length,
-    "open synthesis proposal",
-    "open synthesis proposals",
-  );
-  refreshDiscoveryTypeFilter();
+  if (discoveryFilterType.value !== "all") {
+    params.set("type", discoveryFilterType.value);
+  }
+  const unfiltered = !params.has("q") && !params.has("type");
+  const [summary, data] = await Promise.all([
+    refreshCount && !unfiltered
+      ? api("discoveries?limit=1")
+      : Promise.resolve(null),
+    api(`discoveries?${params}`),
+  ]);
+  if (sequence !== discoveryLoadSequence) return;
+  openDiscoveries = data.discoveries ?? [];
+  discoveryPageTotal = data.total ?? 0;
+  if (refreshCount) {
+    pendingDiscoveryCount = summary?.total ?? discoveryPageTotal;
+    renderConnectionProposalAction();
+    setShellQueueCount(
+      "discoveries-count",
+      pendingDiscoveryCount,
+      "open synthesis proposal",
+      "open synthesis proposals",
+    );
+  }
+  if (discoveryPageOffset >= discoveryPageTotal && discoveryPageOffset > 0) {
+    discoveryPageOffset = Math.max(0, Math.ceil(discoveryPageTotal / discoveryPageSize) - 1) * discoveryPageSize;
+    return loadDiscoveries(preferredId, false);
+  }
+  refreshDiscoveryTypeFilter(data.types ?? []);
   renderDiscoveryList(preferredId);
 }
 
@@ -2151,7 +2311,7 @@ async function openDiscoveriesModal(preferredId) {
     discoveriesStatus,
   );
   try {
-    await loadDiscoveries(preferredId);
+    await loadDiscoveries(preferredId, true);
   } catch (error) {
     discoveriesStatus.textContent = error.message;
   } finally {
@@ -2190,7 +2350,7 @@ async function scanDiscoveries() {
       discoveriesStatus.textContent = discoveryCoverageSummary(lastCoverage);
       if (lastCoverage?.complete || discoverySweepStopRequested) break;
     }
-    await loadDiscoveries(preferredId);
+    await loadDiscoveries(preferredId, true);
     discoveriesStatus.textContent = discoverySweepStopRequested
       ? `Sweep paused. ${discoveryCoverageSummary(lastCoverage)}`
       : discoveryCoverageSummary(lastCoverage);
@@ -2220,7 +2380,7 @@ function selectFilteredDiscoveries() {
   } else {
     discoveriesStatus.textContent = `${added} proposal${
       added === 1 ? "" : "s"
-    } added to the selection.`;
+    } added from this page to the selection.`;
   }
 }
 
@@ -2326,8 +2486,33 @@ async function reviewSelectedDiscovery(action) {
   }
 }
 
-discoveryFilterText.addEventListener("input", () => renderDiscoveryList());
-discoveryFilterType.addEventListener("change", () => renderDiscoveryList());
+discoveryFilterText.addEventListener("input", () => {
+  clearTimeout(discoveryFilterTimer);
+  discoveryPageOffset = 0;
+  discoveryFilterTimer = setTimeout(() => {
+    void loadDiscoveries().catch((error) => {
+      discoveriesStatus.textContent = error.message;
+    });
+  }, 220);
+});
+discoveryFilterType.addEventListener("change", () => {
+  discoveryPageOffset = 0;
+  void loadDiscoveries().catch((error) => {
+    discoveriesStatus.textContent = error.message;
+  });
+});
+discoveryPreviousPage.addEventListener("click", () => {
+  discoveryPageOffset = Math.max(0, discoveryPageOffset - discoveryPageSize);
+  void loadDiscoveries().catch((error) => {
+    discoveriesStatus.textContent = error.message;
+  });
+});
+discoveryNextPage.addEventListener("click", () => {
+  discoveryPageOffset += discoveryPageSize;
+  void loadDiscoveries().catch((error) => {
+    discoveriesStatus.textContent = error.message;
+  });
+});
 discoverySelectFiltered.addEventListener("click", selectFilteredDiscoveries);
 discoveryClearSelection.addEventListener("click", () => {
   selectedDiscoveryIds.clear();
@@ -2349,9 +2534,24 @@ discoveryBatchConfirmationInput.addEventListener(
 );
 discoveryBatchCancel.addEventListener("click", closeDiscoveryBatchConfirmation);
 discoveryBatchApply.addEventListener("click", applyDiscoveryBatch);
-document.getElementById("discoveries-open-btn").addEventListener(
+connectionsNavigationButton.addEventListener("click", () => {
+  setPrimaryWorkspace("wiki");
+  connectionsViewButton.click();
+});
+document.getElementById("connection-proposals-open").addEventListener(
   "click",
-  () => openDiscoveriesModal(),
+  async () => {
+    if (pendingDiscoveryCount > 0 ||
+      providerCapabilities(providerState.phase).modelActions) {
+      await openDiscoveriesModal();
+      if (pendingDiscoveryCount === 0 &&
+        providerCapabilities(providerState.phase).modelActions) {
+        await scanDiscoveries();
+      }
+    } else {
+      void openProviderModal(document.getElementById("connection-proposals-open"));
+    }
+  },
 );
 document.getElementById("discoveries-close").addEventListener(
   "click",
@@ -2379,6 +2579,7 @@ const providerSave = document.getElementById("provider-save");
 const providerStatus = document.getElementById("provider-status");
 const providerModeBadge = document.getElementById("provider-mode");
 const providerOllama = document.getElementById("provider-ollama");
+const providerAdvanced = document.getElementById("provider-advanced");
 const providerDiagnose = document.getElementById("provider-diagnose");
 const providerDiagnostics = document.getElementById("provider-diagnostics");
 const providerDiagnosticsSummary = document.getElementById(
@@ -2420,7 +2621,7 @@ async function refreshProviderUsage() {
 
 function setProviderBusy(busy) {
   for (const control of providerForm.elements) control.disabled = busy;
-  providerSave.textContent = busy ? "Testing..." : "Test and save";
+  providerSave.textContent = busy ? "Testing..." : "Test and save AI settings";
   providerOllama.disabled = busy;
   providerDiagnose.disabled = busy;
 }
@@ -2472,16 +2673,18 @@ function renderProviderState(nextState) {
   ingestButton.disabled = !capabilities.modelActions ||
     activeIngestController !== null;
   sourceProviderHelp.classList.toggle("hidden", capabilities.modelActions);
+  sourceProviderOpen.textContent = providerState.mode === "remote"
+    ? "Check AI provider"
+    : "Set up local AI";
   sourceProviderHelpText.textContent = providerState.phase === "checking"
     ? "Checking the selected AI provider. Source preparation will become available when it is ready."
-    : "AI is unavailable. Configure a provider before preparing this source; no source content is sent until you explicitly choose one.";
+    : capabilities.modelActions
+    ? ""
+    : nextActionPresentation(providerState, appliedSourceCount, false).detail;
   renderSemanticRebuildButton();
   renderSearchAvailability();
-  const emptyState = providerEmptyState(providerState.phase);
-  readerAddSourceButton.textContent = emptyState.label;
-  readerAddSourceButton.title = capabilities.modelActions
-    ? ""
-    : "Configure an AI provider before preparing the first source.";
+  renderNextAction();
+  renderConnectionGroups();
   searchInput.placeholder = capabilities.semanticSearch
     ? "Search wiki pages by meaning..."
     : "Search wiki pages by keyword...";
@@ -2507,26 +2710,27 @@ sourceProviderOpen.addEventListener("click", () => {
 });
 
 async function refreshProviderMode() {
-  renderProviderState({ phase: "checking" });
+  renderProviderState({ phase: "checking", readiness: null });
   let configured;
   try {
     configured = await api("provider");
     renderProviderState({ phase: "configured", mode: configured.mode });
   } catch {
-    renderProviderState({ phase: "unavailable" });
+    renderProviderState({ phase: "unavailable", readiness: null });
     return null;
   }
-  renderProviderState({ phase: "checking", mode: configured.mode });
+  renderProviderState({ phase: "checking", mode: configured.mode, readiness: null });
   try {
     const data = await api("provider/readiness");
     renderProviderState({
       phase: data.readiness?.ready ? "ready" : "unavailable",
       mode: data.readiness?.mode ?? configured.mode,
+      readiness: data.readiness,
       semanticIndex: data.semanticIndex ?? null,
     });
     return { ...configured, readiness: data.readiness };
   } catch {
-    renderProviderState({ phase: "unavailable", mode: configured.mode });
+    renderProviderState({ phase: "unavailable", mode: configured.mode, readiness: null });
     return { ...configured, readiness: null };
   }
 }
@@ -2579,10 +2783,14 @@ async function openProviderModal(returnTarget) {
   try {
     const data = await api("provider");
     populateProviderForm(data);
+    if (!data.profile && data.mode === "local") useOllamaPreset();
+    providerAdvanced.open = data.mode === "remote";
     providerStatus.textContent = providerState.phase === "unavailable"
-      ? "AI is currently unavailable. Existing wiki knowledge remains usable; update settings or run diagnostics."
+      ? nextActionPresentation(providerState, appliedSourceCount, false).detail
       : data.source === "environment"
-      ? "Default provider is active. Run diagnostics to verify its models."
+      ? data.mode === "local"
+        ? "Local defaults are filled in. Start Ollama, then test and save the AI settings."
+        : "A remote AI provider is selected in the environment. Open Advanced provider settings to change it."
       : data.configured
       ? "Provider is configured."
       : "Complete the profile and test both connections.";
@@ -2606,7 +2814,8 @@ function useOllamaPreset() {
   llmKeyInput.value = "ollama";
   embeddingKeyInput.value = "ollama";
   providerStatus.textContent =
-    "Local preset loaded. Test and save it, then run diagnostics.";
+    "Local defaults are ready. Start Ollama, then select Test and save AI settings.";
+  providerAdvanced.open = false;
 }
 
 function renderProviderDiagnostics(diagnostics) {
@@ -2688,7 +2897,11 @@ function closeProviderModal() {
 
 async function saveProvider(event) {
   event.preventDefault();
-  if (!providerForm.reportValidity()) return;
+  if (!providerForm.checkValidity()) {
+    providerAdvanced.open = true;
+    providerForm.reportValidity();
+    return;
+  }
   const fields = new FormData(providerForm);
   setProviderBusy(true);
   providerStatus.textContent = "Testing chat and embedding connections...";
@@ -3584,6 +3797,13 @@ async function doSearch(q, requestedMode) {
 // --- Ingest with SSE progress ---
 
 const ingestSourceType = document.getElementById("ingest-source-type");
+const sourceChoiceButtons = [...document.querySelectorAll(
+  "[data-source-choice]",
+)];
+const sourceChoiceHelp = document.getElementById("source-choice-help");
+const sourceAvailability = document.getElementById("source-availability");
+const sourceFileHelp = document.getElementById("source-file-help");
+let sourceChoice = "file";
 const ingestInput = document.getElementById("ingest-input");
 const ingestStages = document.getElementById("ingest-stages");
 const ingestFileInput = document.getElementById("ingest-file");
@@ -3639,15 +3859,51 @@ function updateManualQueueItem(current, state, detail) {
 function renderIngestMode() {
   const automatic = isTrustedBatchMode();
   const queued = isManualQueueMode();
-  ingestInput.placeholder = ingestPlaceholders[ingestSourceType.value];
+  const fileMode = sourceChoice === "file" && !automatic && !queued;
+  ingestInput.placeholder = ingestSourceType.value === "auto"
+    ? sourceChoice === "video"
+      ? ingestPlaceholders.video
+      : ingestPlaceholders.text
+    : ingestPlaceholders[ingestSourceType.value];
+  sourceChoiceButtons.forEach((button) => {
+    button.setAttribute(
+      "aria-pressed",
+      String(button.dataset.sourceChoice === sourceChoice),
+    );
+  });
+  sourceChoiceHelp.textContent = automatic || queued
+    ? "Paste one YouTube video link or ID per line. Advanced queue safeguards still apply."
+    : sourceChoice === "file"
+    ? "Choose a PDF, Markdown, or text file from this device."
+    : sourceChoice === "video"
+    ? "Paste a YouTube video link or ID. The recording must have extractable captions."
+    : "Paste the source text you want to turn into wiki pages.";
+  sourceAvailability.textContent = sourceChoice === "video" || queued ||
+      automatic
+    ? uiConfig.youtubeAvailable === false
+      ? "YouTube is unavailable: install yt-dlp beside Synthesis or on PATH, then reopen the app."
+      : uiConfig.youtubeAvailable === true
+      ? "YouTube helper is available. Captions are checked during source preparation."
+      : "Checking whether the YouTube helper is available…"
+    : "";
+  sourceFileHelp.textContent = fileMode
+    ? "PDFs need selectable text. Synthesis checks extraction before drafting changes; run OCR first for scanned pages."
+    : "";
+  ingestInput.classList.toggle("hidden", fileMode);
+  document.getElementById("ingest-input-label").classList.toggle(
+    "hidden",
+    fileMode,
+  );
   document.getElementById("ingest-input-label").textContent = automatic
     ? "Trusted YouTube videos · one ID or URL per line"
     : queued
     ? "Queued YouTube videos · one ID or URL per line"
-    : "Source text or YouTube link";
+    : sourceChoice === "video"
+    ? "YouTube video link or ID"
+    : "Source text";
   document.getElementById("source-file-row").classList.toggle(
     "hidden",
-    automatic || queued,
+    !fileMode,
   );
   document.getElementById("ingest-title-label").classList.toggle(
     "hidden",
@@ -3699,11 +3955,41 @@ function renderIngestMode() {
   }
 }
 
+sourceChoiceButtons.forEach((button) => {
+  button.addEventListener("click", () => {
+    sourceChoice = button.dataset.sourceChoice;
+    ingestSourceType.value = "auto";
+    renderIngestMode();
+    resetIngestProgress();
+    (sourceChoice === "file" ? ingestFileInput : ingestInput).focus();
+  });
+});
+
 function renderIngestProgress(stage) {
   const progress = ingestProgress(stage);
   for (const step of ingestStages.querySelectorAll("[data-ingest-step]")) {
     step.dataset.state = progress[step.dataset.ingestStep];
   }
+}
+
+async function sourceFilePreflight(file) {
+  if (!/\.(?:pdf|md|markdown|txt)$/iu.test(file.name)) {
+    return "Choose a PDF, Markdown, or text file.";
+  }
+  if (file.size > 25 * 1024 * 1024) {
+    return "The file exceeds the 25 MiB upload limit.";
+  }
+  if (/\.pdf$/iu.test(file.name)) {
+    try {
+      const signature = new Uint8Array(await file.slice(0, 5).arrayBuffer());
+      if (String.fromCharCode(...signature) !== "%PDF-") {
+        return "This file is not a PDF. Choose a valid PDF or export it again.";
+      }
+    } catch {
+      return "The selected PDF could not be read.";
+    }
+  }
+  return null;
 }
 
 function resetIngestProgress() {
@@ -3724,6 +4010,9 @@ ingestInput.addEventListener("input", () => {
 });
 
 ingestSourceType.addEventListener("change", () => {
+  if (ingestSourceType.value !== "auto") {
+    sourceChoice = ingestSourceType.value === "text" ? "text" : "video";
+  }
   trustedBatchConfirmationInput.value = "";
   renderIngestMode();
   resetIngestProgress();
@@ -3736,13 +4025,33 @@ document.getElementById("ingest-btn").addEventListener("click", async () => {
   const titleInput = ingestTitleInput;
   const fileInput = ingestFileInput;
   const status = document.getElementById("ingest-status");
-  const source = input.value.trim();
+  const source = sourceChoice === "file" ? "" : input.value.trim();
   const sourceType = ingestSourceType.value;
   const automatic = sourceType === "trusted-batch";
   const queued = sourceType === "queue";
   const title = titleInput.value.trim();
-  const file = fileInput.files?.[0];
-  if (!source && !file) return;
+  const file = sourceChoice === "file" && !automatic && !queued
+    ? fileInput.files?.[0]
+    : null;
+  if (!source && !file) {
+    status.textContent = sourceChoice === "file"
+      ? "Choose a file to prepare for review."
+      : "Add source text or a YouTube link to prepare for review.";
+    return;
+  }
+  if ((sourceChoice === "video" || automatic || queued) &&
+    uiConfig.youtubeAvailable === false) {
+    status.textContent =
+      "YouTube is unavailable. Install yt-dlp beside Synthesis or on PATH, then reopen the app.";
+    return;
+  }
+  if (file) {
+    const fileError = await sourceFilePreflight(file);
+    if (fileError) {
+      status.textContent = fileError;
+      return;
+    }
+  }
   let trustedUrls = [];
   let queuedUrls = [];
   if (queued) {
@@ -3775,6 +4084,7 @@ document.getElementById("ingest-btn").addEventListener("click", async () => {
   input.disabled = true;
   titleInput.disabled = true;
   ingestSourceType.disabled = true;
+  sourceChoiceButtons.forEach((button) => button.disabled = true);
   fileInput.disabled = true;
   trustedBatchConfirmationInput.disabled = true;
   document.getElementById("ingest-btn").disabled = true;
@@ -3800,7 +4110,12 @@ document.getElementById("ingest-btn").addEventListener("click", async () => {
   try {
     const classifiedSource = automatic || queued || file
       ? null
-      : classifyIngestSource(source, sourceType);
+      : classifyIngestSource(
+        source,
+        sourceType === "auto" && sourceChoice !== "file"
+          ? sourceChoice === "video" ? "video" : "text"
+          : sourceType,
+      );
     const endpoint = automatic
       ? "/api/ingest/batch"
       : queued
@@ -3963,6 +4278,7 @@ document.getElementById("ingest-btn").addEventListener("click", async () => {
     input.disabled = false;
     titleInput.disabled = false;
     ingestSourceType.disabled = false;
+    sourceChoiceButtons.forEach((button) => button.disabled = false);
     fileInput.disabled = false;
     trustedBatchConfirmationInput.disabled = false;
     document.getElementById("ingest-btn").disabled = !providerCapabilities(
@@ -3987,12 +4303,21 @@ ingestCancelButton.addEventListener("click", () => {
   activeIngestController.abort();
 });
 
-document.getElementById("ingest-file").addEventListener("change", (event) => {
+document.getElementById("ingest-file").addEventListener("change", async (event) => {
   const file = event.target.files?.[0];
   document.getElementById("ingest-file-name").textContent = file
     ? file.name
     : "";
   resetIngestProgress();
+  if (file) {
+    const error = await sourceFilePreflight(file);
+    if (event.target.files?.[0] === file) {
+      sourceFileHelp.textContent = error ??
+        (/\.pdf$/iu.test(file.name)
+          ? "PDF selected. Synthesis will extract selectable text before asking AI to draft changes. Scanned or encrypted PDFs need OCR or decryption first."
+          : "File selected. This prepares proposed wiki changes for your review.");
+    }
+  }
 });
 
 document.getElementById("ingest-input").addEventListener("keydown", (e) => {
@@ -4009,6 +4334,97 @@ document.getElementById("ingest-title").addEventListener("keydown", (e) => {
 });
 
 // --- Graph (d3-force) ---
+
+const connectionFilter = document.getElementById("connection-filter");
+const connectionGroups = document.getElementById("connection-groups");
+
+function renderConnectionProposalAction() {
+  const proposalButton = document.getElementById("connection-proposals-open");
+  proposalButton.textContent = pendingDiscoveryCount > 0
+    ? `Review ${pendingDiscoveryCount} relationship proposal${
+      pendingDiscoveryCount === 1 ? "" : "s"
+    }`
+    : providerCapabilities(providerState.phase).modelActions
+    ? "Compare sources for relationship proposals"
+    : providerState.mode === "remote"
+    ? "Check AI provider to compare sources"
+    : "Set up local AI to compare sources";
+}
+
+function renderConnectionGroups() {
+  renderConnectionProposalAction();
+  const titles = new Map(rawGraphData.nodes.map((node) => [node.id, node]));
+  const graphPairs = rawGraphData.links.flatMap((link) => {
+    const left = titles.get(link.source);
+    const right = titles.get(link.target);
+    if (!left || !right) return [];
+    const explanation = link.kind === "explicit"
+      ? link.relationships?.map((item) => item.explanation).filter(Boolean)
+        .join(" ") || "These pages have a reviewed link in the wiki. Open either page to check its source evidence."
+      : "These pages have similar embeddings. This is a suggestion, not a reviewed relationship or evidence.";
+    return [{ pages: [left, right], explanation, kind: link.kind }];
+  });
+  const groups = [
+    {
+      heading: "Reviewed wiki links",
+      state: "reviewed",
+      rows: graphPairs.filter((row) => row.kind === "explicit"),
+      empty: "No reviewed links between pages yet.",
+    },
+    {
+      heading: "Similarity suggestions",
+      state: "suggestion",
+      rows: graphPairs.filter((row) => row.kind === "semantic"),
+      empty: "No similarity suggestions are indexed yet. Build the semantic index to look for them.",
+    },
+  ];
+  const query = connectionFilter.value.trim().toLocaleLowerCase("en-GB");
+  connectionGroups.replaceChildren();
+  for (const group of groups) {
+    const section = document.createElement("section");
+    section.className = "connection-group";
+    section.dataset.state = group.state;
+    const heading = document.createElement("h4");
+    const matches = group.rows.filter((row) =>
+      [row.explanation, ...row.pages.map((page) => page.title)]
+        .join(" ").toLocaleLowerCase("en-GB").includes(query)
+    );
+    heading.textContent = `${group.heading} (${matches.length})`;
+    section.appendChild(heading);
+    const list = document.createElement("ul");
+    for (const row of matches.slice(0, 40)) {
+      const item = document.createElement("li");
+      item.className = "connection-row";
+      const title = document.createElement("strong");
+      title.textContent = row.pages.map((page) => page.title).join(" ↔ ");
+      const explanation = document.createElement("p");
+      explanation.textContent = row.explanation;
+      const actions = document.createElement("div");
+      for (const page of row.pages) {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.textContent = `Open ${page.title}`;
+        button.addEventListener("click", () => void loadNote(page.id));
+        actions.appendChild(button);
+      }
+      item.append(title, explanation, actions);
+      list.appendChild(item);
+    }
+    section.appendChild(list);
+    if (matches.length === 0) {
+      const empty = document.createElement("p");
+      empty.textContent = query ? "No matching page pairs." : group.empty;
+      section.appendChild(empty);
+    } else if (matches.length > 40) {
+      const more = document.createElement("p");
+      more.textContent = `Showing 40 of ${matches.length}. Filter by page title to find more.`;
+      section.appendChild(more);
+    }
+    connectionGroups.appendChild(section);
+  }
+}
+
+connectionFilter.addEventListener("input", renderConnectionGroups);
 
 async function loadGraph() {
   const data = await api("graph");
@@ -4027,6 +4443,7 @@ async function loadGraph() {
       left.source - right.source || left.target - right.target
     ),
   };
+  renderConnectionGroups();
   graphUnavailable = false;
   applySemanticNeighbourhoodBreadth();
 }

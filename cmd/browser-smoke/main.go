@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -96,8 +97,39 @@ func seedVault(root string) error {
 		return err
 	}
 	defer db.Close()
-	_, err = app.RebuildCatalogue(context.Background(), db, root)
-	return err
+	ctx := context.Background()
+	if _, err := app.RebuildCatalogue(ctx, db, root); err != nil {
+		return err
+	}
+	notes, err := db.ListNotes(ctx)
+	if err != nil {
+		return err
+	}
+	sources, err := db.ListSources(ctx)
+	if err != nil {
+		return err
+	}
+	if len(notes) < 2 || len(sources) < 1 {
+		return errors.New("browser smoke seed is incomplete")
+	}
+	return db.Immediate(ctx, func(conn *sql.Conn) error {
+		for i := 0; i < 51; i++ {
+			sum := sha256.Sum256([]byte(fmt.Sprintf("browser-smoke-discovery-%d", i)))
+			explanation := fmt.Sprintf("Synthetic proposal %d", i+1)
+			if i == 50 {
+				explanation = "Unique browser filter target"
+			}
+			_, err := conn.ExecContext(ctx, `INSERT INTO discoveries(fingerprint,relationship_type,explanation,significance,page_ids_json,page_hashes_json,source_ids_json,production_method,model,confidence) VALUES(?,?,?,?,?,?,?,?,?,?)`,
+				hex.EncodeToString(sum[:]), "supports", explanation, "Browser paging check.",
+				fmt.Sprintf("[%d,%d]", notes[0].ID, notes[1].ID),
+				`["`+strings.Repeat("a", 64)+`","`+strings.Repeat("b", 64)+`"]`,
+				fmt.Sprintf("[%d]", sources[0].ID), "cross-source-v4", "browser-smoke", 0.7)
+			if err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 }
 
 func waitForBrowser(ctx context.Context, expression string) error {
@@ -142,7 +174,7 @@ func smoke(executable, browser string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 	command := exec.CommandContext(ctx, path, "--no-open")
-	command.Env = append(systemEnv(), "SYNTHESIS_VAULT="+vaultRoot, "SYNTHESIS_APP_DATA="+filepath.Join(root, "config"), "SYNTHESIS_HOST=127.0.0.1", "SYNTHESIS_PORT="+strconv.Itoa(port), "SYNTHESIS_OPEN_BROWSER=false", "SYNTHESIS_EMBED_DIMENSIONS=64")
+	command.Env = append(systemEnv(), "SYNTHESIS_VAULT="+vaultRoot, "SYNTHESIS_APP_DATA="+filepath.Join(root, "config"), "SYNTHESIS_HOST=127.0.0.1", "SYNTHESIS_PORT="+strconv.Itoa(port), "SYNTHESIS_OPEN_BROWSER=false", "SYNTHESIS_EMBED_DIMENSIONS=64", "SYNTHESIS_API_BASE=http://127.0.0.1:1/v1", "SYNTHESIS_EMBED_API_BASE=http://127.0.0.1:1/v1")
 	command.Stdout = io.Discard
 	command.Stderr = io.Discard
 	if err := command.Start(); err != nil {
@@ -179,6 +211,41 @@ func smoke(executable, browser string) error {
 	if err := waitForBrowser(browserCtx, `document.querySelectorAll('#note-list li').length >= 34`); err != nil {
 		return err
 	}
+	if err := waitForBrowser(browserCtx, `document.querySelector('#next-action-button').textContent === 'Set up local AI' && !document.querySelector('#next-action').classList.contains('hidden')`); err != nil {
+		return err
+	}
+	if _, err := chromedp.Run(browserCtx, chromedp.Click(chromedp.CSS(`#next-action-button`))); err != nil {
+		return err
+	}
+	if err := waitForBrowser(browserCtx, `document.querySelector('#provider-modal').open && !document.querySelector('#provider-advanced').open && !!document.querySelector('#provider-llm-base').value`); err != nil {
+		return err
+	}
+	if _, err := chromedp.Run(browserCtx, chromedp.Click(chromedp.CSS(`#provider-close`))); err != nil {
+		return err
+	}
+	for _, width := range []int{1280, 1050, 900, 781, 780, 650, 561, 560, 375, 320} {
+		if _, err := chromedp.Run(browserCtx, chromedp.EmulateViewport(int64(width), 800)); err != nil {
+			return err
+		}
+		clear, err := chromedp.Run(browserCtx, chromedp.Evaluate[bool](`(() => {
+			const badge = document.querySelector('#provider-mode').getBoundingClientRect();
+			const search = document.querySelector('#search-input').getBoundingClientRect();
+			const actions = document.querySelector('.topbar-actions').getBoundingClientRect();
+			const overlap = badge.left < search.right && badge.right > search.left && badge.top < search.bottom && badge.bottom > search.top;
+			return !overlap && badge.left >= 0 && badge.right <= innerWidth + 1 && actions.right <= innerWidth + 1 && search.right <= innerWidth + 1;
+		})()`))
+		if err != nil || !clear {
+			return fmt.Errorf("top bar controls overlap or leave the viewport at %dpx: %v", width, err)
+		}
+	}
+	if _, err := chromedp.Run(browserCtx, chromedp.EmulateViewport(1280, 800)); err != nil {
+		return err
+	}
+	choices := `(() => { document.querySelector('#add-source-btn').click(); const fileVisible=!document.querySelector('#source-file-row').classList.contains('hidden'); document.querySelector('[data-source-choice="text"]').click(); const textVisible=!document.querySelector('#ingest-input').classList.contains('hidden'); document.querySelector('[data-source-choice="video"]').click(); const videoLabel=document.querySelector('#ingest-input-label').textContent.includes('YouTube'); document.querySelector('#source-panel-close').click(); return {fileVisible,textVisible,videoLabel}; })()`
+	choiceState, err := chromedp.Run(browserCtx, chromedp.Evaluate[struct{ FileVisible, TextVisible, VideoLabel bool }](choices))
+	if err != nil || !choiceState.FileVisible || !choiceState.TextVisible || !choiceState.VideoLabel {
+		return fmt.Errorf("source choices invalid: %+v: %v", choiceState, err)
+	}
 	if _, err := chromedp.Run(browserCtx, chromedp.SendKeys(chromedp.CSS(`#search-input`), "operational")); err != nil {
 		return err
 	}
@@ -189,6 +256,79 @@ func smoke(executable, browser string) error {
 		return err
 	}
 	if err := waitForBrowser(browserCtx, `!document.querySelector('#graph-panel').classList.contains('hidden') && document.querySelectorAll('#graph circle.node').length >= 2`); err != nil {
+		return err
+	}
+	if err := waitForBrowser(browserCtx, `document.querySelectorAll('.connection-group[data-state="reviewed"] .connection-row').length > 0`); err != nil {
+		return err
+	}
+	if err := waitForBrowser(browserCtx, `document.querySelector('#connection-proposals-open').textContent.includes('Review 51 relationship proposals') && !document.querySelector('.connection-group[data-state="proposal"]')`); err != nil {
+		return err
+	}
+	folded, err := chromedp.Run(browserCtx, chromedp.Evaluate[bool](`(() => {
+		const guide = document.querySelector('#connection-guide');
+		const graph = document.querySelector('.graph-workspace');
+		const before = graph.getBoundingClientRect().height;
+		guide.querySelector('summary').click();
+		const folded = !guide.open && graph.getBoundingClientRect().height > before;
+		guide.querySelector('summary').click();
+		return folded && guide.open;
+	})()`))
+	if err != nil || !folded {
+		return fmt.Errorf("folding page-pair explanations did not expand the graph: %v", err)
+	}
+	if _, err := chromedp.Run(browserCtx, chromedp.Evaluate[bool](`(() => { document.querySelector('.connection-group[data-state="reviewed"] .connection-row button').click(); return true; })()`)); err != nil {
+		return err
+	}
+	if err := waitForBrowser(browserCtx, `!document.querySelector('#note-content').classList.contains('hidden') && document.querySelectorAll('#evidence-content .note-source-link').length > 0 && document.querySelectorAll('#evidence-content .evidence-summary strong').length === 3`); err != nil {
+		return err
+	}
+	if _, err := chromedp.Run(browserCtx, chromedp.Evaluate[bool](`(() => { document.querySelector('#evidence-content .note-source-link').click(); return true; })()`)); err != nil {
+		return err
+	}
+	if err := waitForBrowser(browserCtx, `document.querySelector('#sources-modal').open && document.querySelector('#source-evidence-text').textContent.includes('Controlled evidence')`); err != nil {
+		return err
+	}
+	if _, err := chromedp.Run(browserCtx, chromedp.Click(chromedp.CSS(`#sources-close`))); err != nil {
+		return err
+	}
+	if _, err := chromedp.Run(browserCtx, chromedp.Click(chromedp.CSS(`#connections-view-btn`))); err != nil {
+		return err
+	}
+	if err := waitForBrowser(browserCtx, `!document.querySelector('#graph-panel').classList.contains('hidden')`); err != nil {
+		return err
+	}
+	if _, err := chromedp.Run(browserCtx, chromedp.Click(chromedp.CSS(`#connection-proposals-open`))); err != nil {
+		return err
+	}
+	if err := waitForBrowser(browserCtx, `document.querySelector('#discoveries-modal').open && document.querySelectorAll('#discoveries-list .discovery-list-row').length === 50 && document.querySelector('#discovery-page-position').textContent === '1–50 of 51'`); err != nil {
+		return err
+	}
+	if _, err := chromedp.Run(browserCtx, chromedp.Click(chromedp.CSS(`#discoveries-list .discovery-select-checkbox`))); err != nil {
+		return err
+	}
+	if _, err := chromedp.Run(browserCtx, chromedp.Click(chromedp.CSS(`#discovery-next-page`))); err != nil {
+		return err
+	}
+	if err := waitForBrowser(browserCtx, `document.querySelectorAll('#discoveries-list .discovery-list-row').length === 1 && document.querySelector('#discovery-page-position').textContent === '51–51 of 51'`); err != nil {
+		return err
+	}
+	if _, err := chromedp.Run(browserCtx, chromedp.Click(chromedp.CSS(`#discoveries-list .discovery-select-checkbox`))); err != nil {
+		return err
+	}
+	if err := waitForBrowser(browserCtx, `document.querySelector('#discovery-selection-count').textContent === '2 selected'`); err != nil {
+		return err
+	}
+	if _, err := chromedp.Run(browserCtx, chromedp.SendKeys(chromedp.CSS(`#discovery-filter-text`), "Unique browser filter target")); err != nil {
+		return err
+	}
+	if err := waitForBrowser(browserCtx, `document.querySelectorAll('#discoveries-list .discovery-list-row').length === 1 && document.querySelector('#discovery-page-position').textContent === '1–1 of 1' && document.querySelector('#discovery-selection-count').textContent === '2 selected'`); err != nil {
+		return err
+	}
+	unpaged, err := chromedp.Run(browserCtx, chromedp.Evaluate[bool](`performance.getEntriesByType('resource').some(entry => { const url = new URL(entry.name); return url.pathname === '/api/discoveries' && !url.search; })`))
+	if err != nil || unpaged {
+		return fmt.Errorf("browser loaded the unpaged discovery queue: %v", err)
+	}
+	if _, err := chromedp.Run(browserCtx, chromedp.Click(chromedp.CSS(`#discoveries-close`))); err != nil {
 		return err
 	}
 	if _, err := chromedp.Run(browserCtx, chromedp.EmulateViewport(560, 800)); err != nil {
@@ -211,6 +351,45 @@ func smoke(executable, browser string) error {
 	}
 	if queue.Rows != 2 || queue.Waiting != 2 || !queue.Visible {
 		return fmt.Errorf("manual queue browser state invalid: %+v", queue)
+	}
+	interrupted := `(() => {
+		const originalFetch = window.fetch;
+		window.__smokeCompleteStream = false;
+		window.fetch = (input, options) => {
+			if (String(input) === '/api/ingest') {
+				const stream = new ReadableStream({start(controller) {
+					controller.enqueue(new TextEncoder().encode('data: {"stage":"ingesting"}\n\n'));
+					if (window.__smokeCompleteStream) {
+						controller.enqueue(new TextEncoder().encode('data: {"stage":"done","notes":[]}\n\n'));
+					}
+					controller.close();
+				}});
+				return Promise.resolve(new Response(stream, {status: 200, headers: {'Content-Type': 'text/event-stream'}}));
+			}
+			return originalFetch(input, options);
+		};
+		window.__smokeOriginalFetch = originalFetch;
+		document.querySelector('[data-source-choice="text"]').click();
+		document.querySelector('#ingest-input').value = 'Synthetic source text for interrupted stream check.';
+		const button = document.querySelector('#ingest-btn');
+		button.disabled = false;
+		button.click();
+		return true;
+	})()`
+	if _, err := chromedp.Run(browserCtx, chromedp.Evaluate[bool](interrupted)); err != nil {
+		return err
+	}
+	if err := waitForBrowser(browserCtx, `document.querySelector('#ingest-status').textContent.includes('response ended before completion') && !document.querySelector('#ingest-input').disabled`); err != nil {
+		return err
+	}
+	if _, err := chromedp.Run(browserCtx, chromedp.Evaluate[bool](`(() => { window.__smokeCompleteStream = true; const button = document.querySelector('#ingest-btn'); button.disabled = false; button.click(); return true; })()`)); err != nil {
+		return err
+	}
+	if err := waitForBrowser(browserCtx, `document.querySelector('#ingest-status').textContent.includes('0 existing pages found') && document.querySelector('#ingest-input').value === ''`); err != nil {
+		return err
+	}
+	if _, err := chromedp.Run(browserCtx, chromedp.Evaluate[bool](`(() => { window.fetch = window.__smokeOriginalFetch; delete window.__smokeOriginalFetch; delete window.__smokeCompleteStream; return true; })()`)); err != nil {
+		return err
 	}
 	return nil
 }

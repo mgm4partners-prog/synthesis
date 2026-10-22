@@ -116,6 +116,67 @@ export function providerEmptyState(phase) {
     : { action: "configure-provider", label: "Configure AI provider" };
 }
 
+export function nextActionPresentation(
+  state,
+  appliedSources,
+  explored,
+  pendingReviews = 0,
+) {
+  if (pendingReviews > 0) {
+    return {
+      title: "Source changes are waiting for review",
+      detail: "Read the proposed pages and archived evidence. Include or exclude every change before applying any of them.",
+      action: "review",
+      label: "Review proposed changes",
+    };
+  }
+  if (state.phase !== "ready") {
+    const missing = [
+      ...(state.readiness?.chat?.missingModels ?? []),
+      ...(state.readiness?.embedding?.missingModels ?? []),
+    ];
+    const detail = state.phase === "checking"
+      ? "Checking whether the selected AI can prepare proposed wiki changes."
+      : state.mode === "remote"
+      ? "The selected remote AI is unavailable. Check its connection and models in AI provider settings."
+      : missing.length
+      ? `Local AI needs ${missing.map((model) => `ollama pull ${model}`).join(" and ")}. Run the command, then check AI again.`
+      : "Install Ollama if needed, start it, then use the local AI defaults and test the connection.";
+    return {
+      title: state.phase === "checking" ? "Checking AI readiness" : "AI is not ready",
+      detail,
+      action: "provider",
+      label: state.mode === "remote" ? "Check AI provider" : "Set up local AI",
+    };
+  }
+  if (!Number.isSafeInteger(appliedSources)) return null;
+  if (appliedSources === 0) {
+    return {
+      title: "Start your wiki",
+      detail: "Add a PDF, Markdown or text file, pasted text, or a YouTube recording. You will review proposed changes before they enter the wiki.",
+      action: "source",
+      label: "Add your first source",
+    };
+  }
+  if (appliedSources === 1) {
+    return {
+      title: "Your first source is in the wiki",
+      detail: "A second source lets Synthesis look for connections between their pages.",
+      action: "source",
+      label: "Add another source to look for connections",
+    };
+  }
+  if (appliedSources === 2 && !explored) {
+    return {
+      title: "Two sources are in the wiki",
+      detail: "Explore reviewed links, similarity suggestions, and relationship proposals. Only your review can confirm a proposal.",
+      action: "connections",
+      label: "Explore possible connections",
+    };
+  }
+  return null;
+}
+
 export function ollamaPreset(dimensions = 768) {
   const embeddingDimensions = Number.isSafeInteger(dimensions) &&
       dimensions >= 64

@@ -12,6 +12,7 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -327,7 +328,8 @@ func (h Handler) route(w http.ResponseWriter, r *http.Request, requestID string)
 	ctx := r.Context()
 	switch r.URL.Path {
 	case "/api/config":
-		writeJSON(w, 200, map[string]any{"labelZoomThreshold": 1.5, "semanticNeighbors": 3, "maxSemanticNeighbors": 8, "vaultSwitchEnabled": h.OnVaultSwitch != nil})
+		_, youtubeError := exec.LookPath(h.Config.YtDlpPath)
+		writeJSON(w, 200, map[string]any{"labelZoomThreshold": 1.5, "semanticNeighbors": 3, "maxSemanticNeighbors": 8, "vaultSwitchEnabled": h.OnVaultSwitch != nil, "youtubeAvailable": youtubeError == nil})
 		return nil
 	case "/api/status":
 		writeJSON(w, 200, map[string]any{"status": "ok", "version": app.Version})

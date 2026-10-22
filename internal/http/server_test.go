@@ -101,6 +101,24 @@ func response(t *testing.T, handler Handler, method, path string, headers map[st
 	return recorder.Code, data, recorder.Header()
 }
 
+func TestConfigReportsYouTubeHelperAvailability(t *testing.T) {
+	h := readerFixture(t)
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.Config.YtDlpPath = executable
+	status, body, _ := response(t, h, http.MethodGet, "/api/config", nil)
+	if status != 200 || body["youtubeAvailable"] != true {
+		t.Fatalf("available helper: status=%d body=%v", status, body)
+	}
+	h.Config.YtDlpPath = filepath.Join(t.TempDir(), "missing-yt-dlp")
+	status, body, _ = response(t, h, http.MethodGet, "/api/config", nil)
+	if status != 200 || body["youtubeAvailable"] != false {
+		t.Fatalf("missing helper: status=%d body=%v", status, body)
+	}
+}
+
 func TestSchemaUpdateValidatesBeforeWriting(t *testing.T) {
 	handler := readerFixture(t)
 	original, err := wiki.LoadSchema(handler.Config.VaultDir)

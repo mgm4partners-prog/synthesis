@@ -81,17 +81,30 @@ never silently switches from local to remote.
 
 ## Everyday workflow
 
+The small prompt above the wiki points to the next action while you add your
+first two applied sources: add the first, add another, then explore possible
+connections. It disappears once you open Connections or the vault grows beyond
+two sources. A source waiting for review points to Review first.
+
 1. **Add source**: upload a born-digital PDF, Markdown, or text file; paste
-   text; or provide a YouTube URL. To add separate YouTube videos, open **More
+   text; or provide a YouTube URL. The source panel checks file format and
+   YouTube helper availability before preparation where possible. Local AI
+   setup has one visible action; provider endpoints and model settings are under
+   **Advanced provider settings**. To add separate YouTube videos, open **More
    options** → **YouTube queue · manual review**, paste up to 20 unique URLs or
    video IDs (one per line), then select **Queue for review**.
 2. **Review**: inspect proposed `new`, `merge`, or `contradict` changes, a
-   rendered change map, and the cited archived evidence. Draft decisions and
-   edits save locally. Applying reviewed changes works without an AI provider.
+   Current/Proposed comparison, and the cited archived evidence. Include or
+   exclude every change, then confirm the exact choices before applying them.
+   Draft decisions and edits save locally. Applying reviewed changes works
+   without an AI provider.
 3. **Read**: navigate wiki pages, source evidence, keyword or semantic search,
    and the graph.
-4. **Synthesis review**: inspect proposed cross-source relationships. They
-   remain suggestions until confirmed.
+4. **Connections**: start with the collapsible page-pair list, then use the
+   graph to explore further. The list shows reviewed wiki links and similarity
+   suggestions. Open either page to inspect its evidence. Review relationship
+   proposals in **Synthesis review**; a proposal becomes a wiki link only after
+   review.
 5. **Ask wiki**: generate an answer from compiled pages and save it only after
    review.
 6. **Maintain**: use **Verify vault**, run wiki health checks, and export the
