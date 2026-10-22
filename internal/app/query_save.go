@@ -79,8 +79,9 @@ func createSynthesisFile(ctx context.Context, db *catalogue.DB, root, title, mar
 }
 
 type SavedSynthesis struct {
-	ID    int64  `json:"id"`
-	Title string `json:"title"`
+	ID       int64    `json:"id"`
+	Title    string   `json:"title"`
+	Warnings []string `json:"warnings,omitempty"`
 }
 
 func SaveQuery(ctx context.Context, db *catalogue.DB, root string, pageValue wiki.Page, citedNoteIDs []int64, active provider.ActiveProviders, client provider.Client, question string, dimensions int) (SavedSynthesis, error) {
@@ -158,23 +159,28 @@ func SaveQuery(ctx context.Context, db *catalogue.DB, root string, pageValue wik
 		}
 		return SavedSynthesis{}, err
 	}
-	status, err := db.SemanticStatus(ctx, nil)
-	if err != nil {
-		return SavedSynthesis{}, err
-	}
-	if status.Complete {
-		_, err = db.ComputeLinks(ctx, 8)
+	saved := SavedSynthesis{ID: id, Title: page.Title}
+	// The page is committed. Report maintenance failures as warnings so callers
+	// never retry a successful save as if it had failed.
+	ctx = context.WithoutCancel(ctx)
+	status, statusErr := db.SemanticStatus(ctx, nil)
+	if statusErr != nil {
+		saved.Warnings = append(saved.Warnings, "Semantic connections could not be refreshed; rebuild the semantic index")
 	} else {
-		err = db.ClearLinks(ctx)
-	}
-	if err != nil {
-		return SavedSynthesis{}, err
+		if status.Complete {
+			_, statusErr = db.ComputeLinks(ctx, 8)
+		} else {
+			statusErr = db.ClearLinks(ctx)
+		}
+		if statusErr != nil {
+			saved.Warnings = append(saved.Warnings, "Semantic connections could not be refreshed; rebuild the semantic index")
+		}
 	}
 	if err := RebuildWikiIndex(ctx, db, root); err != nil {
-		return SavedSynthesis{}, err
+		saved.Warnings = append(saved.Warnings, "The wiki index could not be refreshed; rebuild the catalogue")
 	}
 	if err := AppendWikiLog(root, wiki.LogEntry{Operation: "query", Subject: question, Changes: []wiki.LogChange{{Action: "create", PageTitle: page.Title, PageType: "synthesis"}}}); err != nil {
-		return SavedSynthesis{}, err
+		saved.Warnings = append(saved.Warnings, "The wiki log could not be updated")
 	}
-	return SavedSynthesis{id, page.Title}, nil
+	return saved, nil
 }

@@ -150,7 +150,7 @@ func (h Handler) discoveryRoute(w http.ResponseWriter, r *http.Request) (bool, e
 		}
 		vaultJobGate.Lock()
 		defer vaultJobGate.Unlock()
-		result, err := app.ReviewDiscoveryBatch(r.Context(), h.DB, action, ids)
+		result, err := app.ReviewDiscoveryBatch(r.Context(), h.DB, h.Config.VaultDir, action, ids)
 		if err != nil {
 			return true, discoveryError(err)
 		}
@@ -224,11 +224,11 @@ func (h Handler) discoveryRoute(w http.ResponseWriter, r *http.Request) (bool, e
 		}
 		vaultJobGate.Lock()
 		defer vaultJobGate.Unlock()
-		view, err := app.ConfirmDiscovery(r.Context(), h.DB, id)
+		result, err := app.ConfirmDiscovery(r.Context(), h.DB, h.Config.VaultDir, id)
 		if err != nil {
 			return true, discoveryError(err)
 		}
-		writeJSON(w, 200, map[string]any{"discovery": view})
+		writeJSON(w, 200, map[string]any{"discovery": result.Reviewed[0], "warnings": result.Warnings})
 		return true, nil
 	}
 	return true, failure(404, "NOT_FOUND", "Not found")

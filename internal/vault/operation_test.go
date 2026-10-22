@@ -97,3 +97,53 @@ func TestOperationRollbackRestoresOriginal(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestOperationRecoversInterruptedUndoAndDiscovery(t *testing.T) {
+	for _, kind := range []string{"undo", "discovery"} {
+		t.Run(kind, func(t *testing.T) {
+			root := t.TempDir()
+			pagePath := filepath.Join(root, "notes", "example.md")
+			if err := os.MkdirAll(filepath.Dir(pagePath), 0700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(pagePath, []byte("before"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			changes := []OperationChange{{FilePath: pagePath, BeforeContent: pointer("before"), AfterContent: pointer("after")}}
+			if kind == "undo" {
+				changes = append(changes,
+					OperationChange{FilePath: filepath.Join(root, "history", "accepted", "after", "000.md"), AfterContent: pointer("before")},
+					OperationChange{FilePath: filepath.Join(root, "history", "accepted", "undo.json"), AfterContent: pointer("receipt")},
+				)
+			}
+			operation, err := PrepareOperationKind(root, kind, changes)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(pagePath, []byte("after"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			recovered, err := RecoverPendingOperations(root)
+			if err != nil || len(recovered) != 1 {
+				t.Fatalf("recovered=%d err=%v", len(recovered), err)
+			}
+			for _, change := range changes {
+				content, err := os.ReadFile(change.FilePath)
+				if err != nil || string(content) != *change.AfterContent {
+					t.Fatalf("recovered %s = %q, %v", change.FilePath, content, err)
+				}
+			}
+			if err := CompleteOperation(operation); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
+func TestOperationRejectsPathsOutsideItsKind(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, "history", "accepted", "undo.json")
+	if _, err := PrepareOperationKind(root, "discovery", []OperationChange{{FilePath: path, AfterContent: pointer("receipt")}}); err == nil {
+		t.Fatal("discovery operation accepted history write")
+	}
+}

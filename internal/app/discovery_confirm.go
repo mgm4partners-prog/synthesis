@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/The-Strategy-Unit/synthesis/internal/catalogue"
+	"github.com/The-Strategy-Unit/synthesis/internal/vault"
 	"github.com/The-Strategy-Unit/synthesis/internal/wiki"
 )
 
@@ -108,6 +109,7 @@ type DiscoveryBatchResult struct {
 	Action     string          `json:"action"`
 	Reviewed   []DiscoveryView `json:"reviewed"`
 	LinksAdded int             `json:"linksAdded"`
+	Warnings   []string        `json:"warnings,omitempty"`
 }
 
 func discoveryPair(left, right int64) [2]int64 {
@@ -156,11 +158,11 @@ func selectDiscoveryPair(ctx context.Context, db *catalogue.DB, view DiscoveryVi
 
 // ReviewDiscoveryBatch keeps Markdown writes and the catalogue review atomic from
 // the caller's perspective. The original bytes are restored if any later step fails.
-func ReviewDiscoveryBatch(ctx context.Context, db *catalogue.DB, action string, ids []int64) (DiscoveryBatchResult, error) {
-	return reviewDiscoveryBatch(ctx, db, action, ids, true)
+func ReviewDiscoveryBatch(ctx context.Context, db *catalogue.DB, root, action string, ids []int64) (DiscoveryBatchResult, error) {
+	return reviewDiscoveryBatch(ctx, db, root, action, ids, true)
 }
 
-func reviewDiscoveryBatch(ctx context.Context, db *catalogue.DB, action string, ids []int64, allowExistingPair bool) (DiscoveryBatchResult, error) {
+func reviewDiscoveryBatch(ctx context.Context, db *catalogue.DB, root, action string, ids []int64, allowExistingPair bool) (out DiscoveryBatchResult, finalErr error) {
 	if action != "confirm" && action != "reject" {
 		return DiscoveryBatchResult{}, errors.New("invalid discovery batch action")
 	}
@@ -273,30 +275,41 @@ func reviewDiscoveryBatch(ctx context.Context, db *catalogue.DB, action string, 
 			}
 		}
 	}
-	written := []string{}
-	rollback := func() error {
-		var first error
-		for i := len(written) - 1; i >= 0; i-- {
-			path := written[i]
-			if err := replaceTextFile(path, originals[path]); err != nil && first == nil {
-				first = err
-			}
-		}
-		return first
-	}
+	var operation *vault.PreparedOperation
+	committed := false
 	paths := make([]string, 0, len(final))
 	for path := range final {
 		paths = append(paths, path)
 	}
 	sort.Strings(paths)
-	for _, path := range paths {
-		if err := replaceTextFile(path, final[path]); err != nil {
-			if rollbackErr := rollback(); rollbackErr != nil {
-				return DiscoveryBatchResult{}, fmt.Errorf("discovery batch failed and could not be rolled back: %w (rollback: %v)", err, rollbackErr)
-			}
+	if len(paths) > 0 {
+		changes := make([]vault.OperationChange, 0, len(paths))
+		for _, path := range paths {
+			before, after := originals[path], final[path]
+			changes = append(changes, vault.OperationChange{FilePath: path, BeforeContent: &before, AfterContent: &after})
+		}
+		var err error
+		operation, err = vault.PrepareOperationKind(root, "discovery", changes)
+		if err != nil {
 			return DiscoveryBatchResult{}, err
 		}
-		written = append(written, path)
+		defer func() {
+			if committed {
+				return
+			}
+			if err := vault.RollbackOperation(operation); err != nil {
+				finalErr = errors.Join(finalErr, fmt.Errorf("discovery batch file restoration failed: %w", err))
+				return
+			}
+			if err := vault.CompleteOperation(operation); err != nil {
+				finalErr = errors.Join(finalErr, fmt.Errorf("discovery batch recovery cleanup failed: %w", err))
+			}
+		}()
+		// A disconnect cannot interrupt a partially written confirmation.
+		ctx = context.WithoutCancel(ctx)
+		if err := vault.ApplyOperation(operation); err != nil {
+			return DiscoveryBatchResult{}, err
+		}
 	}
 	status := "confirmed"
 	if action == "reject" {
@@ -319,30 +332,37 @@ func reviewDiscoveryBatch(ctx context.Context, db *catalogue.DB, action string, 
 		return nil
 	})
 	if err != nil {
-		if rollbackErr := rollback(); rollbackErr != nil {
-			return DiscoveryBatchResult{}, fmt.Errorf("discovery batch failed and could not be rolled back: %w (rollback: %v)", err, rollbackErr)
-		}
 		return DiscoveryBatchResult{}, err
 	}
+	committed = true
 	reviewed := make([]DiscoveryView, len(ids))
+	result := DiscoveryBatchResult{Action: action, Reviewed: reviewed}
 	for i, id := range ids {
 		view, err := GetDiscoveryView(ctx, db, id)
 		if err != nil {
-			return DiscoveryBatchResult{}, err
+			view = views[i]
+			view.Status = status
+			if len(result.Warnings) == 0 {
+				result.Warnings = append(result.Warnings, "Changes were saved, but discovery details need refreshing")
+			}
 		}
 		reviewed[i] = view
 	}
-	result := DiscoveryBatchResult{Action: action, Reviewed: reviewed}
 	if action == "confirm" {
 		result.LinksAdded = len(views)
+	}
+	if operation != nil {
+		if err := vault.CompleteOperation(operation); err != nil {
+			result.Warnings = append(result.Warnings, "Changes were saved, but startup recovery is still pending")
+		}
 	}
 	return result, nil
 }
 
-func ConfirmDiscovery(ctx context.Context, db *catalogue.DB, id int64) (DiscoveryView, error) {
-	result, err := reviewDiscoveryBatch(ctx, db, "confirm", []int64{id}, false)
+func ConfirmDiscovery(ctx context.Context, db *catalogue.DB, root string, id int64) (DiscoveryBatchResult, error) {
+	result, err := reviewDiscoveryBatch(ctx, db, root, "confirm", []int64{id}, false)
 	if err != nil {
-		return DiscoveryView{}, err
+		return DiscoveryBatchResult{}, err
 	}
-	return result.Reviewed[0], nil
+	return result, nil
 }

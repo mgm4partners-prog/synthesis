@@ -16,13 +16,16 @@ import (
 
 const (
 	journalDirectory      = ".synthesis-journal"
-	maxOperationChanges   = 128
+	maxOperationChanges   = 512
 	maxOperationContent   = 2_000_000
-	maxOperationTotal     = 12_000_000
-	maxOperationJSONBytes = 24_000_000
+	maxOperationTotal     = 25_000_000
+	maxOperationJSONBytes = 100_000_000
 )
 
-var operationPathPattern = regexp.MustCompile(`^(?:notes/[^/\\]+\.md|history/[^/\\]+/(?:manifest\.json|before/\d{3}\.md))$`)
+var operationPathPattern = regexp.MustCompile(`^(?:notes/[^/\\]+\.md|history/[^/\\]+/(?:manifest\.json|undo\.json|(?:before|after)/\d{3}\.md))$`)
+var ingestOperationPathPattern = regexp.MustCompile(`^(?:notes/[^/\\]+\.md|history/[^/\\]+/(?:manifest\.json|before/\d{3}\.md))$`)
+var undoOperationPathPattern = regexp.MustCompile(`^(?:notes/[^/\\]+\.md|history/[^/\\]+/(?:undo\.json|after/\d{3}\.md))$`)
+var discoveryOperationPathPattern = regexp.MustCompile(`^notes/[^/\\]+\.md$`)
 
 type OperationChange struct {
 	FilePath      string
@@ -75,8 +78,21 @@ func equalContent(a, b *string) bool {
 	return a == nil && b == nil || a != nil && b != nil && *a == *b
 }
 
+func operationAllowsPath(operation, path string) bool {
+	switch operation {
+	case "ingest":
+		return ingestOperationPathPattern.MatchString(path)
+	case "undo":
+		return undoOperationPathPattern.MatchString(path)
+	case "discovery":
+		return discoveryOperationPathPattern.MatchString(path)
+	default:
+		return false
+	}
+}
+
 func validateStoredOperation(operation storedOperation) error {
-	if operation.FormatVersion != 1 || operation.Operation != "ingest" || !uuidPattern.MatchString(operation.OperationID) || len(operation.Changes) < 1 || len(operation.Changes) > maxOperationChanges {
+	if operation.FormatVersion != 1 || (operation.Operation != "ingest" && operation.Operation != "undo" && operation.Operation != "discovery") || !uuidPattern.MatchString(operation.OperationID) || len(operation.Changes) < 1 || len(operation.Changes) > maxOperationChanges {
 		return errors.New("vault operation journal metadata is invalid")
 	}
 	if _, err := time.Parse(time.RFC3339Nano, operation.CreatedAt); err != nil {
@@ -85,7 +101,7 @@ func validateStoredOperation(operation storedOperation) error {
 	paths := map[string]bool{}
 	total := 0
 	for i, change := range operation.Changes {
-		if !operationPathPattern.MatchString(change.Path) || paths[change.Path] || strings.Contains(change.Path, "..") {
+		if !operationAllowsPath(operation.Operation, change.Path) || paths[change.Path] || strings.Contains(change.Path, "..") {
 			return fmt.Errorf("vault operation change %d path is invalid", i)
 		}
 		paths[change.Path] = true
@@ -197,6 +213,11 @@ func noPendingRecovery(root string) error {
 }
 
 func PrepareOperation(root string, changes []OperationChange) (*PreparedOperation, error) {
+	return PrepareOperationKind(root, "ingest", changes)
+}
+
+// PrepareOperationKind journals an approved file change before any visible write.
+func PrepareOperationKind(root, operation string, changes []OperationChange) (*PreparedOperation, error) {
 	if err := noPendingRecovery(root); err != nil {
 		return nil, err
 	}
@@ -205,7 +226,7 @@ func PrepareOperation(root string, changes []OperationChange) (*PreparedOperatio
 		return nil, err
 	}
 	stored := storedOperation{
-		FormatVersion: 1, OperationID: id, Operation: "ingest",
+		FormatVersion: 1, OperationID: id, Operation: operation,
 		CreatedAt: time.Now().UTC().Format("2006-01-02T15:04:05.000Z"),
 		Changes:   make([]storedOperationChange, 0, len(changes)),
 	}

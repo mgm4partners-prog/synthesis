@@ -27,6 +27,7 @@ type UndoResult struct {
 	RemovedCount  int      `json:"removedCount"`
 	IndexUpdated  bool     `json:"indexUpdated"`
 	Reset         []string `json:"reset"`
+	Warnings      []string `json:"warnings,omitempty"`
 }
 
 type undoEntry struct {
@@ -42,7 +43,6 @@ type undoChange struct {
 	AfterContent string
 	Before       *string
 	RestoredBody string
-	AfterPath    string
 	NoteID       int64
 }
 
@@ -145,7 +145,7 @@ func latestUndoableHistory(root string) (undoEntry, error) {
 
 func prepareUndoChanges(ctx context.Context, db *catalogue.DB, root string, entry undoEntry) ([]undoChange, error) {
 	prepared := make([]undoChange, 0, len(entry.Manifest.Changes))
-	for index, change := range entry.Manifest.Changes {
+	for _, change := range entry.Manifest.Changes {
 		path := filepath.Join(root, filepath.FromSlash(change.NotePath))
 		content, err := regularUndoFile(path, "Current wiki page "+change.NotePath, 2*1024*1024)
 		if err != nil {
@@ -162,7 +162,7 @@ func prepareUndoChanges(ctx context.Context, db *catalogue.DB, root string, entr
 		if err != nil || note.Title != change.PageTitle {
 			return nil, fmt.Errorf("%w: Undo page %q is not catalogued", ErrUndoConflict, change.PageTitle)
 		}
-		preparedChange := undoChange{Action: change.Action, Title: change.PageTitle, FilePath: path, StoredPath: change.NotePath, AfterContent: string(content), AfterPath: filepath.Join(entry.Directory, "after", fmt.Sprintf("%03d.md", index)), NoteID: note.ID}
+		preparedChange := undoChange{Action: change.Action, Title: change.PageTitle, FilePath: path, StoredPath: change.NotePath, AfterContent: string(content), NoteID: note.ID}
 		if change.Action != "new" {
 			if change.BeforeRevision == nil || change.BeforeHash == nil {
 				return nil, fmt.Errorf("%w: Prior revision for %s is missing", ErrUndoConflict, change.NotePath)
@@ -187,40 +187,7 @@ func prepareUndoChanges(ctx context.Context, db *catalogue.DB, root string, entr
 	return prepared, nil
 }
 
-func createUndoFile(path, content string) error {
-	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
-	if err != nil {
-		return err
-	}
-	if _, err := file.WriteString(content); err != nil {
-		file.Close()
-		return err
-	}
-	if err := file.Sync(); err != nil {
-		file.Close()
-		return err
-	}
-	return file.Close()
-}
-
-func restoreUndoChanges(applied []undoChange) error {
-	var failures []error
-	for index := len(applied) - 1; index >= 0; index-- {
-		change := applied[index]
-		var err error
-		if change.Action == "new" {
-			err = os.Rename(change.AfterPath, change.FilePath)
-		} else {
-			err = replaceTextFile(change.FilePath, change.AfterContent)
-		}
-		if err != nil {
-			failures = append(failures, err)
-		}
-	}
-	return errors.Join(failures...)
-}
-
-func UndoLastIngest(ctx context.Context, db *catalogue.DB, root string) (UndoResult, error) {
+func UndoLastIngest(ctx context.Context, db *catalogue.DB, root string) (out UndoResult, finalErr error) {
 	entry, err := latestUndoableHistory(root)
 	if err != nil {
 		return UndoResult{}, err
@@ -229,47 +196,45 @@ func UndoLastIngest(ctx context.Context, db *catalogue.DB, root string) (UndoRes
 	if err != nil {
 		return UndoResult{}, err
 	}
-	afterDirectory := filepath.Join(entry.Directory, "after")
-	if err := os.Mkdir(afterDirectory, 0700); err != nil {
-		return UndoResult{}, err
-	}
-	receiptPath := filepath.Join(entry.Directory, "undo.json")
-	applied := []undoChange{}
-	rollback := func(cause error) (UndoResult, error) {
-		_ = os.Remove(receiptPath)
-		restoreErr := restoreUndoChanges(applied)
-		if restoreErr == nil {
-			_ = os.RemoveAll(afterDirectory)
-			return UndoResult{}, cause
-		}
-		return UndoResult{}, fmt.Errorf("Ingest undo failed and file restoration failed: %v: %w", restoreErr, cause)
-	}
-	for _, change := range changes {
-		if change.Action == "new" {
-			if err := os.Rename(change.FilePath, change.AfterPath); err != nil {
-				return rollback(err)
-			}
-		} else {
-			if err := createUndoFile(change.AfterPath, change.AfterContent); err != nil {
-				return rollback(err)
-			}
-			if err := replaceTextFile(change.FilePath, *change.Before); err != nil {
-				return rollback(err)
-			}
-		}
-		applied = append(applied, change)
-	}
 	undoneAt := time.Now().UTC().Format("2006-01-02T15:04:05.000Z")
 	receipt, err := json.MarshalIndent(map[string]any{"formatVersion": 1, "historyId": entry.Manifest.HistoryID, "undoneAt": undoneAt}, "", "  ")
 	if err != nil {
-		return rollback(err)
-	}
-	if err := createUndoFile(receiptPath, string(receipt)+"\n"); err != nil {
-		return rollback(err)
+		return UndoResult{}, err
 	}
 	source, err := db.GetSourceByHash(ctx, entry.Manifest.SourceHash)
 	if err != nil {
-		return rollback(fmt.Errorf("Undo source %s is not catalogued", entry.Manifest.SourceHash))
+		return UndoResult{}, fmt.Errorf("Undo source %s is not catalogued", entry.Manifest.SourceHash)
+	}
+	operationChanges := make([]vault.OperationChange, 0, len(changes)*2+1)
+	for index, change := range changes {
+		before := change.AfterContent
+		operationChanges = append(operationChanges, vault.OperationChange{FilePath: change.FilePath, BeforeContent: &before, AfterContent: change.Before})
+		afterPath := filepath.Join(entry.Directory, "after", fmt.Sprintf("%03d.md", index))
+		operationChanges = append(operationChanges, vault.OperationChange{FilePath: afterPath, AfterContent: &before})
+	}
+	receiptText := string(receipt) + "\n"
+	operationChanges = append(operationChanges, vault.OperationChange{FilePath: filepath.Join(entry.Directory, "undo.json"), AfterContent: &receiptText})
+	operation, err := vault.PrepareOperationKind(root, "undo", operationChanges)
+	if err != nil {
+		return UndoResult{}, err
+	}
+	committed := false
+	defer func() {
+		if committed {
+			return
+		}
+		if err := vault.RollbackOperation(operation); err != nil {
+			finalErr = errors.Join(finalErr, fmt.Errorf("ingest undo file restoration failed: %w", err))
+			return
+		}
+		if err := vault.CompleteOperation(operation); err != nil {
+			finalErr = errors.Join(finalErr, fmt.Errorf("ingest undo recovery cleanup failed: %w", err))
+		}
+	}()
+	// A disconnect cannot interrupt a partially written undo.
+	ctx = context.WithoutCancel(ctx)
+	if err := vault.ApplyOperation(operation); err != nil {
+		return UndoResult{}, err
 	}
 	err = db.Immediate(ctx, func(conn *sql.Conn) error {
 		for _, change := range changes {
@@ -329,8 +294,9 @@ func UndoLastIngest(ctx context.Context, db *catalogue.DB, root string) (UndoRes
 		return nil
 	})
 	if err != nil {
-		return rollback(err)
+		return UndoResult{}, err
 	}
+	committed = true
 	result := UndoResult{HistoryID: entry.Manifest.HistoryID, SourceTitle: entry.Manifest.SourceTitle, IndexUpdated: true, Reset: []string{"affected_embeddings", "affected_semantic_links", "discovery_candidates", "discoveries"}}
 	for _, change := range changes {
 		if change.Action == "new" {
@@ -341,6 +307,9 @@ func UndoLastIngest(ctx context.Context, db *catalogue.DB, root string) (UndoRes
 	}
 	if err := RebuildWikiIndex(ctx, db, root); err != nil {
 		result.IndexUpdated = false
+	}
+	if err := vault.CompleteOperation(operation); err != nil {
+		result.Warnings = append(result.Warnings, "Undo was saved, but startup recovery is still pending")
 	}
 	return result, nil
 }

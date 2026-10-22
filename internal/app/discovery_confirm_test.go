@@ -90,8 +90,9 @@ func discoveryFixture(t *testing.T) (*catalogue.DB, string, string) {
 func TestDiscoveryConfirmationPreservesSourceReferencesAndRejectsStaleEvidence(t *testing.T) {
 	ctx := context.Background()
 	db, left, right := discoveryFixture(t)
-	result, err := ConfirmDiscovery(ctx, db, 1)
-	if err != nil || result.Status != "confirmed" {
+	root := filepath.Dir(filepath.Dir(left))
+	result, err := ConfirmDiscovery(ctx, db, root, 1)
+	if err != nil || len(result.Reviewed) != 1 || result.Reviewed[0].Status != "confirmed" {
 		t.Fatalf("confirm=%+v err=%v", result, err)
 	}
 	content, err := os.ReadFile(left)
@@ -105,7 +106,7 @@ func TestDiscoveryConfirmationPreservesSourceReferencesAndRejectsStaleEvidence(t
 	if len(page.Links) != 1 || page.Links[0] != "Beta" || len(page.Relationships) != 1 || !strings.Contains(string(content), "synthesis-source:") {
 		t.Fatalf("confirmed page lost link or source reference: %q", content)
 	}
-	if _, err := ConfirmDiscovery(ctx, db, 2); !errors.Is(err, ErrDiscoveryState) {
+	if _, err := ConfirmDiscovery(ctx, db, root, 2); !errors.Is(err, ErrDiscoveryState) {
 		t.Fatalf("already-linked pair should fail: %v", err)
 	}
 	changed := strings.Replace(string(content), "Alpha finding.", "Changed finding.", 1)
@@ -115,7 +116,7 @@ func TestDiscoveryConfirmationPreservesSourceReferencesAndRejectsStaleEvidence(t
 	if _, err := ReviewDiscovery(ctx, db, 2, "investigating"); !errors.Is(err, ErrDiscoveryState) {
 		t.Fatalf("stale investigation should fail: %v", err)
 	}
-	if _, err := ReviewDiscoveryBatch(ctx, db, "confirm", []int64{2}); !errors.Is(err, ErrDiscoveryState) {
+	if _, err := ReviewDiscoveryBatch(ctx, db, root, "confirm", []int64{2}); !errors.Is(err, ErrDiscoveryState) {
 		t.Fatalf("stale batch should fail: %v", err)
 	}
 	if data, err := os.ReadFile(right); err != nil || strings.Contains(string(data), "relationships:") {
@@ -126,6 +127,7 @@ func TestDiscoveryConfirmationPreservesSourceReferencesAndRejectsStaleEvidence(t
 func TestDiscoveryBatchRestoresPageAfterCatalogueFailure(t *testing.T) {
 	ctx := context.Background()
 	db, left, _ := discoveryFixture(t)
+	root := filepath.Dir(filepath.Dir(left))
 	original, err := os.ReadFile(left)
 	if err != nil {
 		t.Fatal(err)
@@ -136,7 +138,7 @@ func TestDiscoveryBatchRestoresPageAfterCatalogueFailure(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := ReviewDiscoveryBatch(ctx, db, "confirm", []int64{1, 2}); err == nil {
+	if _, err := ReviewDiscoveryBatch(ctx, db, root, "confirm", []int64{1, 2}); err == nil {
 		t.Fatal("expected catalogue failure")
 	}
 	current, err := os.ReadFile(left)
@@ -151,5 +153,8 @@ func TestDiscoveryBatchRestoresPageAfterCatalogueFailure(t *testing.T) {
 		if err != nil || record.Status != "pending" {
 			t.Fatalf("review state %d: %+v %v", id, record, err)
 		}
+	}
+	if _, err := os.Stat(filepath.Join(root, ".synthesis-journal")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("failed confirmation retained journal: %v", err)
 	}
 }

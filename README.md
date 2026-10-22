@@ -150,9 +150,9 @@ overwrite pages changed since approval. Immutable sources and history remain
 available.
 
 Synthesis prevents a second process from opening the same writable vault.
-Accepted ingests are journalled so startup can finish the exact approved change
-set after an unexpected shutdown. Stop Synthesis before moving a live vault and
-keep the entire directory together.
+Accepted ingests, undo, and confirmed links are journalled so startup can finish
+an interrupted change and rebuild the derived catalogue. Stop Synthesis before
+moving a live vault and keep the entire directory together.
 
 ## Development and documentation
 

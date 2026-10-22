@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -60,6 +61,43 @@ func TestUndoRefusesChangedAcceptedPage(t *testing.T) {
 	status, result := proposalRequest(t, h, http.MethodPost, "/api/ingest/undo", `{"confirm":"UNDO"}`)
 	if status != 409 || result["code"] != "UNDO_CONFLICT" {
 		t.Fatalf("stale undo status=%d result=%v", status, result)
+	}
+}
+
+func TestUndoRestoresFilesWhenCatalogueUpdateFails(t *testing.T) {
+	h, _ := proposalFixture(t)
+	ingestApprovalForTest(t, h)
+	note, err := h.DB.GetNoteByExactTitle(context.Background(), "Proposed finding")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := h.DB.Immediate(context.Background(), func(conn *sql.Conn) error {
+		_, err := conn.ExecContext(context.Background(), `CREATE TRIGGER refuse_undo BEFORE DELETE ON notes BEGIN SELECT RAISE(ABORT,'undo failure'); END`)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	status, _ := proposalRequest(t, h, http.MethodPost, "/api/ingest/undo", `{"confirm":"UNDO"}`)
+	if status == 200 {
+		t.Fatal("undo unexpectedly committed")
+	}
+	if _, err := os.ReadFile(note.FilePath); err != nil {
+		t.Fatalf("approved page was not restored: %v", err)
+	}
+	if _, err := h.DB.GetNoteByExactTitle(context.Background(), "Proposed finding"); err != nil {
+		t.Fatalf("approved catalogue page was removed: %v", err)
+	}
+	entries, err := os.ReadDir(filepath.Join(h.Config.VaultDir, "history"))
+	if err != nil || len(entries) != 1 {
+		t.Fatalf("history entries=%v err=%v", entries, err)
+	}
+	for _, name := range []string{"undo.json", "after"} {
+		if _, err := os.Stat(filepath.Join(h.Config.VaultDir, "history", entries[0].Name(), name)); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("undo artefact %s remains: %v", name, err)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(h.Config.VaultDir, ".synthesis-journal")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("undo journal remains: %v", err)
 	}
 }
 

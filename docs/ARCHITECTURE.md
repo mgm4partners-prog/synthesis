@@ -163,10 +163,10 @@ an atomic apply.
 
 Only one process may own a writable vault. A separate SQLite exclusive lock is
 held for the process lifetime, so a second process fails before opening the
-catalogue. Accepted ingests durably journal exact before/after wiki and history
-files. Startup rolls a pending journal forward only when every current file is
-an expected before/after image, then rebuilds the derived catalogue; conflicting
-external edits fail closed.
+catalogue. Accepted ingests, undo, and discovery confirmations durably journal
+exact before/after wiki and history files. Startup rolls a pending journal
+forward only when every current file is an expected before/after image, then
+rebuilds the derived catalogue; conflicting external edits fail closed.
 
 The vault chooser is loopback-only, same-origin, bounded, and short-lived. Its
 native folder picker never runs in hosted/proxy mode. Runtime switching is a

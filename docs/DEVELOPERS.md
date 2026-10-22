@@ -191,6 +191,10 @@ rejection, or catalogue rebuild. Trusted batches are the only flow that selects
 all staged wiki changes automatically. Discovery proposals always remain pending
 for human review.
 
+Browser SSE consumers require a `done` stage before reporting completion. If a
+stream ends earlier, the browser asks the user to check current state before
+retrying; an accepted apply may already have changed the wiki.
+
 Search accepts `mode=keyword|semantic|hybrid`; hybrid is the API default.
 Semantic mode returns `409 SEMANTIC_INDEX_INCOMPLETE` until the current index is
 complete. Scores rank results within a query and are not probabilities.
@@ -201,6 +205,10 @@ and semantic-link counts. Its sources and the proposal review changes include
 range, and PDF source content includes `pageLabel`. Raw `sourcePages` remain
 available for evidence navigation.
 
+`POST /api/query/save` returns a saved page even if later graph, wiki index, or
+log maintenance fails. Its optional `saved.warnings` lists the follow-up work;
+clients must not retry a committed save as a failed one. Undo and discovery
+confirmation responses can also include maintenance or recovery warnings.
 PDF source metadata can include validated `pageSpans` for exact extracted-page
 reading. Older PDF archives without spans read the requested page from their
 hash-checked original through the bounded PDF worker.
@@ -263,9 +271,10 @@ archive on its target operating system before announcing the release.
 - **YouTube fails:** install `yt-dlp` beside the executable or on `PATH`.
 - **Moved or restored vault:** rebuild the catalogue, then rebuild embeddings if
   semantic search is needed.
-- **Interrupted ingest:** restart Synthesis. The process lock is released by the
-  operating system; startup completes an exact pending journal and rebuilds the
-  provider-free catalogue. Conflicting external edits stop recovery.
+- **Interrupted ingest, undo, or link confirmation:** restart Synthesis. The
+  process lock is released by the operating system; startup completes an exact
+  pending journal and rebuilds the provider-free catalogue. Conflicting
+  external edits stop recovery.
 
 ## Frozen boundaries
 

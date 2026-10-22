@@ -101,3 +101,29 @@ func TestQuerySaveRemovesNewFileIfCatalogueRejectsStaleTitle(t *testing.T) {
 		t.Fatalf("orphan page file remains: %v", err)
 	}
 }
+
+func TestQuerySaveReportsIndexFailureAfterPageWasCommitted(t *testing.T) {
+	root, db, _ := rebuildFixture(t)
+	if _, err := RebuildCatalogue(context.Background(), db, root); err != nil {
+		t.Fatal(err)
+	}
+	indexPath := filepath.Join(root, "notes", "index.md")
+	if err := os.Remove(indexPath); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(indexPath, 0700); err != nil {
+		t.Fatal(err)
+	}
+	page := wiki.Page{Title: "Saved despite index failure", Type: "synthesis", Body: "Supported by the cited page.", Links: []string{"Example"}}
+	active := provider.ActiveProviders{Embedding: provider.EmbeddingProvider{APIBase: "http://localhost:11434/v1", APIKey: "key", Model: "embed"}}
+	saved, err := SaveQuery(context.Background(), db, root, page, []int64{1}, active, synthesisClient(t, nil), "What is supported?", 64)
+	if err != nil || len(saved.Warnings) != 1 || !strings.Contains(saved.Warnings[0], "index") {
+		t.Fatalf("saved=%+v err=%v", saved, err)
+	}
+	if _, err := db.GetNote(context.Background(), saved.ID); err != nil {
+		t.Fatalf("committed page missing after warning: %v", err)
+	}
+	if _, err := os.ReadFile(filepath.Join(root, "notes", "saved-despite-index-failure.md")); err != nil {
+		t.Fatalf("committed Markdown missing after warning: %v", err)
+	}
+}

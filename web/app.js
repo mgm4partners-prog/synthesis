@@ -553,10 +553,13 @@ async function consumeSse(response, onEvent) {
     const reader = response.body.getReader();
     const decoder = new TextDecoder();
     let buffer = "";
+    let completed = false;
     const consumeBlock = async (block) => {
       const line = block.split("\n").find((line) => line.startsWith("data: "));
       if (!line) return;
-      await onEvent(JSON.parse(line.slice(6)));
+      const event = JSON.parse(line.slice(6));
+      await onEvent(event);
+      if (event.stage === "done") completed = true;
     };
 
     while (true) {
@@ -569,6 +572,13 @@ async function consumeSse(response, onEvent) {
     }
     buffer += decoder.decode();
     if (buffer.trim()) await consumeBlock(buffer);
+    if (!completed) {
+      const error = new Error(
+        "The response ended before completion. Check the current state before retrying.",
+      );
+      error.code = "INCOMPLETE_STREAM";
+      throw error;
+    }
   } finally {
     void refreshProviderUsage();
   }
@@ -771,14 +781,20 @@ async function undoIngest() {
       method: "POST",
       body: JSON.stringify({ confirm: "UNDO" }),
     });
-    await Promise.all([loadNoteList(), loadGraph()]);
+    const warnings = [...(data.undo.warnings || [])];
+    try {
+      await Promise.all([loadNoteList(), loadGraph()]);
+    } catch (_error) {
+      warnings.push("Reload the page to refresh the wiki view");
+    }
     const indexWarning = data.undo.indexUpdated
       ? ""
       : " The wiki index could not be refreshed; use Rebuild.";
     showNotification(
       `Undid “${data.undo.sourceTitle}”: restored ` +
         `${data.undo.restoredCount} and removed ${data.undo.removedCount} ` +
-        `live wiki pages.${indexWarning}`,
+        `live wiki pages.${indexWarning}` +
+        (warnings.length ? ` ${warnings.join(". ")}.` : ""),
     );
   } catch (error) {
     showNotification(error.message, "error");
@@ -1155,9 +1171,15 @@ async function saveReviewedWikiAnswer() {
       }),
     });
     askSave.classList.add("hidden");
-    askStatus.textContent = `Saved “${data.saved.title}”.`;
-    await loadNoteList();
-    await loadGraph();
+    const warnings = [...(data.saved.warnings || [])];
+    try {
+      await Promise.all([loadNoteList(), loadGraph()]);
+    } catch (_error) {
+      warnings.push("Reload the page to refresh the wiki view");
+    }
+    askStatus.textContent =
+      `Saved “${data.saved.title}”.` +
+      (warnings.length ? ` ${warnings.join(". ")}.` : "");
   } catch (error) {
     if (error.code === "PAGE_EXISTS" && error.data?.existingNoteId) {
       askSave.classList.add("hidden");
@@ -2242,13 +2264,20 @@ async function applyDiscoveryBatch() {
         confirm: snapshot.phrase,
       }),
     });
-    if (snapshot.action === "confirm") await loadGraph();
     for (const id of snapshot.ids) selectedDiscoveryIds.delete(id);
     closeDiscoveryBatchConfirmation();
-    await loadDiscoveries();
-    discoveriesStatus.textContent = snapshot.action === "confirm"
+    const warnings = [...(result.warnings || [])];
+    try {
+      if (snapshot.action === "confirm") await loadGraph();
+      await loadDiscoveries(undefined, true);
+    } catch (_error) {
+      warnings.push("Reload the page to refresh the proposal list and graph");
+    }
+    const summary = snapshot.action === "confirm"
       ? `Confirmed ${result.reviewed.length} proposals and added ${result.linksAdded} typed reviewed links.`
       : `Rejected ${result.reviewed.length} proposals. No wiki links were added.`;
+    discoveriesStatus.textContent = summary +
+      (warnings.length ? ` ${warnings.join(". ")}.` : "");
   } catch (error) {
     discoveriesStatus.textContent = error.message;
   } finally {
@@ -2277,8 +2306,17 @@ async function reviewSelectedDiscovery(action) {
       discoveriesStatus.textContent = "Marked for investigation.";
       return;
     }
-    if (action === "confirm") await loadGraph();
-    await loadDiscoveries();
+    selectedDiscoveryIds.delete(selectedDiscoveryId);
+    const warnings = [...(data.warnings || [])];
+    try {
+      if (action === "confirm") await loadGraph();
+      await loadDiscoveries(undefined, true);
+    } catch (_error) {
+      warnings.push("Reload the page to refresh the proposal list and graph");
+    }
+    discoveriesStatus.textContent =
+      (action === "confirm" ? "Confirmed the reviewed link." : "Rejected the proposal.") +
+      (warnings.length ? ` ${warnings.join(". ")}.` : "");
   } catch (error) {
     discoveriesStatus.textContent = error.message;
   } finally {
