@@ -71,24 +71,6 @@ export function reviewDecisionsForEveryChange(changeCount, decision) {
   return Array.from({ length: changeCount }, () => decision);
 }
 
-export function formatPageRanges(pages) {
-  const values = [
-    ...new Set((Array.isArray(pages) ? pages : []).filter(
-      (page) => Number.isSafeInteger(page) && page > 0,
-    )),
-  ].sort((left, right) => left - right);
-  const ranges = [];
-  for (const page of values) {
-    const range = ranges.at(-1);
-    if (range && page === range[1] + 1) range[1] = page;
-    else ranges.push([page, page]);
-  }
-  return ranges.map(([start, end]) =>
-    start === end ? `${start}` : `${start}–${end}`
-  )
-    .join(", ");
-}
-
 export function reviewTextDiff(beforeValue, afterValue) {
   const before = String(beforeValue ?? "").replace(/\r\n?/g, "\n").split("\n");
   const after = String(afterValue ?? "").replace(/\r\n?/g, "\n").split("\n");

@@ -80,6 +80,10 @@ func TestProposalReviewDraftAndRejectPreserveWiki(t *testing.T) {
 	if status != 200 || detail["proposal"].(map[string]any)["draft"] == nil {
 		t.Fatalf("detail: status=%d value=%v", status, detail)
 	}
+	change := detail["proposal"].(map[string]any)["changes"].([]any)[0].(map[string]any)
+	if change["sourcePageRange"] != "" {
+		t.Fatalf("unexpected page range: %+v", change)
+	}
 	status, rejected := proposalRequest(t, h, http.MethodPost, path+"/reject", "")
 	if status != 200 || rejected["proposal"].(map[string]any)["status"] != "rejected" {
 		t.Fatalf("reject: status=%d value=%v", status, rejected)
@@ -91,6 +95,38 @@ func TestProposalReviewDraftAndRejectPreserveWiki(t *testing.T) {
 	notes, err := h.DB.ListNotes(context.Background())
 	if err != nil || len(notes) != 1 {
 		t.Fatalf("rejected proposal changed wiki: notes=%v err=%v", notes, err)
+	}
+}
+
+func TestProposalReviewReturnsFormattedSourcePageRange(t *testing.T) {
+	h := readerFixture(t)
+	source, err := h.DB.GetSource(t.Context(), 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	markdown, err := wiki.RenderPage(wiki.Page{
+		Title: "Proposed finding", Type: "concept", Body: "A reviewed finding.", Tags: []string{}, Links: []string{},
+	}, []wiki.SourceReference{{Title: source.Title, ContentHash: source.ContentHash, Pages: []int{7, 5, 6, 5}}}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	proposalJSON, err := ingest.SerialiseProposal(ingest.Proposal{
+		Version: 1, SourceID: source.ID, ContentHash: source.ContentHash,
+		Changes: []ingest.ProposalChange{{Action: "new", Markdown: markdown}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.DB.AddProposal(t.Context(), source.ID, proposalJSON); err != nil {
+		t.Fatal(err)
+	}
+	status, body := proposalRequest(t, h, http.MethodGet, "/api/proposals/1", "")
+	if status != 200 {
+		t.Fatalf("proposal status=%d body=%v", status, body)
+	}
+	change := body["proposal"].(map[string]any)["changes"].([]any)[0].(map[string]any)
+	if change["sourcePageRange"] != "5–7" || len(change["sourcePages"].([]any)) != 3 {
+		t.Fatalf("source page range: %+v", change)
 	}
 }
 

@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -588,6 +589,41 @@ func SourcePages(markdown, hash string) []int {
 	}
 	sort.Ints(result)
 	return result
+}
+
+// FormatPageRanges presents positive page numbers as sorted, compact ranges.
+func FormatPageRanges(pages []int) string {
+	values := make([]int, 0, len(pages))
+	seen := make(map[int]bool, len(pages))
+	for _, page := range pages {
+		if page > 0 && !seen[page] {
+			seen[page] = true
+			values = append(values, page)
+		}
+	}
+	if len(values) == 0 {
+		return ""
+	}
+	sort.Ints(values)
+	ranges := make([]string, 0, len(values))
+	start, end := values[0], values[0]
+	appendRange := func() {
+		if start == end {
+			ranges = append(ranges, strconv.Itoa(start))
+		} else {
+			ranges = append(ranges, strconv.Itoa(start)+"–"+strconv.Itoa(end))
+		}
+	}
+	for _, page := range values[1:] {
+		if page-end == 1 {
+			end = page
+			continue
+		}
+		appendRange()
+		start, end = page, page
+	}
+	appendRange()
+	return strings.Join(ranges, ", ")
 }
 
 // FindClaimCitations reads compiler-managed markers, with the same legacy

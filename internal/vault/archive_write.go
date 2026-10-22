@@ -76,6 +76,13 @@ func PersistSource(root string, source ingest.Source, summary string) (string, s
 	if source.SourceType == "pdf" && (source.OriginalFile.Bytes == nil || source.PageCount < 1) {
 		return "", "", "", errors.New("PDF source requires original bytes and a page count")
 	}
+	if source.SourceType == "pdf" && source.PageSpans != nil {
+		if err := ingest.ValidatePDFPageSpans(source.Transcript, source.PageCount, source.PageSpans); err != nil {
+			return "", "", "", err
+		}
+	} else if source.SourceType != "pdf" && source.PageSpans != nil {
+		return "", "", "", errors.New("non-PDF source has PDF page boundaries")
+	}
 	if err := ordinaryDirectory(root, "Source vault"); err != nil {
 		return "", "", "", err
 	}
@@ -102,7 +109,7 @@ func PersistSource(root string, source ingest.Source, summary string) (string, s
 	if !bytes.Equal(storedRaw, []byte(source.Transcript)) {
 		return "", "", "", fmt.Errorf("Stored source content does not match SHA-256 %s", hash)
 	}
-	metadata := sourceMetadata{ContentHash: hash, Title: source.Title, SourceType: source.SourceType}
+	metadata := sourceMetadata{ContentHash: hash, Title: source.Title, SourceType: source.SourceType, PageSpans: source.PageSpans}
 	if source.SourceURL != "" {
 		metadata.SourceURL = &source.SourceURL
 	}

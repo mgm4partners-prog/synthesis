@@ -34,7 +34,6 @@ import {
   evidenceActionLabel,
   evidenceSourceLabel,
   evidenceSourceLocation,
-  evidenceSummary,
   initialReaderState,
   reduceReaderState,
 } from "./reader_workspace.js";
@@ -42,7 +41,6 @@ import {
   discoveryBatchConfirmation,
   discoveryCoverageSummary,
   discoveryMatchesFilter,
-  formatPageRanges,
   ingestProgress,
   MAX_DISCOVERY_BATCH_ITEMS,
   REVIEW_DECISIONS,
@@ -1374,15 +1372,13 @@ function proposalEvidence(change, source) {
     : "No source summary is available.";
   const pages = document.createElement("p");
   pages.className = "proposal-evidence-pages";
-  const ranges = formatPageRanges(change.sourcePages);
+  const ranges = change.sourcePageRange;
   pages.textContent = ranges
     ? `Referenced PDF pages ${ranges}`
     : `Source type: ${source.sourceType}`;
   const inspect = document.createElement("button");
   inspect.type = "button";
-  inspect.textContent = ranges
-    ? `Read archived page ${change.sourcePages[0]}`
-    : "Read archived evidence";
+  inspect.textContent = "Read source evidence";
   inspect.addEventListener("click", () => {
     void openSourcesModal(source.id, change.sourcePages?.[0]);
   });
@@ -2850,7 +2846,7 @@ async function loadSourceEvidence(sourceId, page) {
     selectedSourceEvidencePageCount = data.pageCount ?? null;
     sourceEvidenceNavigation.classList.toggle("hidden", !data.pageCount);
     if (data.pageCount) {
-      sourceEvidencePage.textContent = `Page ${data.page} of ${data.pageCount}`;
+      sourceEvidencePage.textContent = data.pageLabel;
       sourceEvidencePrevious.disabled = data.page <= 1;
       sourceEvidenceNext.disabled = data.page >= data.pageCount;
     }
@@ -2892,8 +2888,8 @@ function showSourceDetail(data) {
       loadNote(page.id);
     });
     const action = document.createElement("small");
-    action.textContent = page.sourcePages?.length
-      ? `${page.action} · source pages ${page.sourcePages.join(", ")}`
+    action.textContent = page.sourcePageRange
+      ? `${page.action} · source pages ${page.sourcePageRange}`
       : page.action;
     item.append(button, action);
     pages.appendChild(item);
@@ -3160,7 +3156,7 @@ function escapeHtml(str) {
 }
 
 function renderEvidence(page) {
-  const summary = evidenceSummary(page);
+  const summary = page.evidenceSummary;
   const sourceById = new Map(
     (page.sources ?? []).map((source) => [source.id, source]),
   );

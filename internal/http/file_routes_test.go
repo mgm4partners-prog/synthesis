@@ -3,6 +3,7 @@ package server
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"io"
 	"mime/multipart"
 	"net/http"
@@ -10,7 +11,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/The-Strategy-Unit/synthesis/internal/ingest"
 	"github.com/The-Strategy-Unit/synthesis/internal/provider"
+	"github.com/The-Strategy-Unit/synthesis/internal/vault"
 )
 
 func TestTextFileUploadPreservesOriginalAndStagesReview(t *testing.T) {
@@ -76,5 +79,38 @@ func TestFileUploadRejectsUnexpectedField(t *testing.T) {
 	h.ServeHTTP(recorder, req)
 	if recorder.Code != 200 || !strings.Contains(recorder.Body.String(), `"code":"INVALID_INPUT"`) {
 		t.Fatalf("unexpected field status=%d stream=%s", recorder.Code, recorder.Body.String())
+	}
+}
+
+func TestPDFEvidenceUsesRecordedSpansWhenPageTextLooksLikeAMarker(t *testing.T) {
+	h := readerFixture(t)
+	first := "First page text.\n\n## PDF page 2\n\nThis is still on the first page."
+	second := "Actual second page text."
+	markerOne, markerTwo := "## PDF page 1\n\n", "## PDF page 2\n\n"
+	transcript := markerOne + first + "\n\n" + markerTwo + second
+	spans := []ingest.PDFPageSpan{
+		{Start: len(markerOne), End: len(markerOne) + len(first)},
+		{Start: len(markerOne) + len(first) + 2 + len(markerTwo), End: len(transcript)},
+	}
+	hash, path, summary, err := vault.PersistSource(h.Config.VaultDir, ingest.Source{
+		Title: "PDF evidence", SourceType: "pdf", Transcript: transcript,
+		OriginalFile: ingest.OriginalFile{FileName: "evidence.pdf", MediaType: "application/pdf", Bytes: []byte("%PDF-test-original")},
+		PageCount:    2, PageSpans: spans,
+	}, "Summary")
+	if err != nil {
+		t.Fatal(err)
+	}
+	source, err := h.DB.InsertSource(t.Context(), hash, "PDF evidence", "", "pdf", path, summary)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, test := range []struct {
+		page int
+		want string
+	}{{1, first}, {2, second}} {
+		status, body, _ := response(t, h, "GET", fmt.Sprintf("/api/sources/%d/content?page=%d", source.ID, test.page), nil)
+		if status != 200 || body["text"] != test.want || body["pageLabel"] != fmt.Sprintf("Page %d of 2", test.page) {
+			t.Fatalf("page %d status=%d body=%v", test.page, status, body)
+		}
 	}
 }

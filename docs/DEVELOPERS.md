@@ -195,6 +195,16 @@ Search accepts `mode=keyword|semantic|hybrid`; hybrid is the API default.
 Semantic mode returns `409 SEMANTIC_INDEX_INCOMPLETE` until the current index is
 complete. Scores rank results within a query and are not probabilities.
 
+`GET /api/notes/:id` adds `evidenceSummary` with claim, source, explicit-link,
+and semantic-link counts. Its sources and the proposal review changes include
+`sourcePageRange` for cited PDF pages. Source detail notes also include this
+range, and PDF source content includes `pageLabel`. Raw `sourcePages` remain
+available for evidence navigation.
+
+PDF source metadata can include validated `pageSpans` for exact extracted-page
+reading. Older PDF archives without spans read the requested page from their
+hash-checked original through the bounded PDF worker.
+
 ## Packaging
 
 ```bash

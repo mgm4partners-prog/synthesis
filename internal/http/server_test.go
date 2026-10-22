@@ -147,6 +147,9 @@ func TestReaderRoutesKeepProvenanceAndSecurityHeaders(t *testing.T) {
 	if len(page["claims"].([]any)) != 1 || len(page["sources"].([]any)) != 1 {
 		t.Fatalf("provenance: %+v", page)
 	}
+	if summary := page["evidenceSummary"].(map[string]any); summary["claimCount"] != float64(1) || summary["sourceCount"] != float64(1) || summary["explicitLinkCount"] != float64(0) || summary["semanticLinkCount"] != float64(0) {
+		t.Fatalf("evidence summary: %+v", summary)
+	}
 	if headers.Get("Content-Security-Policy") == "" || headers.Get("Cache-Control") != "no-store" {
 		t.Fatalf("missing security headers: %+v", headers)
 	}
@@ -165,6 +168,43 @@ func TestReaderRoutesKeepProvenanceAndSecurityHeaders(t *testing.T) {
 	status, lint, _ := response(t, handler, "GET", "/api/lint", nil)
 	if status != 200 || lint["pageCount"] != float64(1) || lint["sourceCount"] != float64(1) {
 		t.Fatalf("lint status=%d body=%v", status, lint)
+	}
+}
+
+func TestReaderReturnsFormattedSourcePageRanges(t *testing.T) {
+	handler := readerFixture(t)
+	note, err := handler.DB.GetNote(t.Context(), 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	source, err := handler.DB.GetSource(t.Context(), 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	markdown, err := wiki.RenderPage(wiki.Page{
+		Title: "Example", Type: "concept", Body: "Verified finding.", Tags: []string{}, Links: []string{},
+	}, []wiki.SourceReference{{Title: "Source", ContentHash: source.ContentHash, Pages: []int{5, 3, 4, 3}}}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(note.FilePath, []byte(markdown), 0600); err != nil {
+		t.Fatal(err)
+	}
+	status, page, _ := response(t, handler, "GET", "/api/notes/1", nil)
+	if status != 200 {
+		t.Fatalf("note status=%d body=%v", status, page)
+	}
+	evidenceSource := page["sources"].([]any)[0].(map[string]any)
+	if evidenceSource["sourcePageRange"] != "3–5" || len(evidenceSource["sourcePages"].([]any)) != 3 {
+		t.Fatalf("note source pages: %+v", evidenceSource)
+	}
+	status, detail, _ := response(t, handler, "GET", "/api/sources/1", nil)
+	if status != 200 {
+		t.Fatalf("source status=%d body=%v", status, detail)
+	}
+	derivedPage := detail["pages"].([]any)[0].(map[string]any)
+	if derivedPage["sourcePageRange"] != "3–5" || len(derivedPage["sourcePages"].([]any)) != 3 {
+		t.Fatalf("source detail pages: %+v", derivedPage)
 	}
 }
 

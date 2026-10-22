@@ -124,13 +124,22 @@ func smoke(executable string) error {
 	var extracted struct {
 		Transcript string `json:"transcript"`
 		PageCount  int    `json:"pageCount"`
-		Code       string `json:"code"`
+		PageSpans  []struct {
+			Start int `json:"start"`
+			End   int `json:"end"`
+		} `json:"pageSpans"`
+		Code string `json:"code"`
 	}
 	if err := json.Unmarshal(output, &extracted); err != nil {
 		return err
 	}
-	if extracted.Code != "" || extracted.PageCount < 1 || !strings.HasPrefix(extracted.Transcript, "## PDF page 1") {
+	if extracted.Code != "" || extracted.PageCount < 1 || len(extracted.PageSpans) != extracted.PageCount || !strings.HasPrefix(extracted.Transcript, "## PDF page 1") {
 		return fmt.Errorf("compiled PDF extraction failed: code=%s pages=%d", extracted.Code, extracted.PageCount)
+	}
+	for _, span := range extracted.PageSpans {
+		if span.Start < 0 || span.End <= span.Start || span.End > len(extracted.Transcript) {
+			return errors.New("compiled PDF extraction returned invalid page boundaries")
+		}
 	}
 	return nil
 }

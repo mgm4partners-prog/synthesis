@@ -55,7 +55,7 @@ func RestageProposal(ctx context.Context, db *catalogue.DB, root string, id int6
 	if err != nil {
 		return ProposalReview{}, err
 	}
-	input := ingest.Source{Title: archived.Title, Transcript: archived.Transcript, SourceURL: archived.SourceURL, SourceType: archived.SourceType, PageCount: archived.PageCount}
+	input := ingest.Source{Title: archived.Title, Transcript: archived.Transcript, SourceURL: archived.SourceURL, SourceType: archived.SourceType, PageCount: archived.PageCount, PageSpans: archived.PageSpans}
 	if archived.OriginalFile != nil {
 		input.OriginalFile = *archived.OriginalFile
 	}

@@ -54,9 +54,11 @@ PDF / Markdown / text / YouTube
   → update keyword search and provenance; invalidate stale semantic state
 ```
 
-The Go PDF worker extracts text in-process and preserves page numbers. Encrypted,
-image-only, oversized, or timed-out PDFs fail rather than producing ungrounded
-pages. YouTube uses the external `yt-dlp` executable.
+The Go PDF worker extracts text in a bounded subprocess and preserves page
+numbers. New archives record exact byte spans for each extracted page; older
+archives extract the requested page again from the hash-checked original.
+Encrypted, image-only, oversized, or timed-out PDFs fail rather than producing
+ungrounded pages. YouTube uses the external `yt-dlp` executable.
 
 Model output is tainted input. IDs, citations, pages, tokens, links, and
 response shapes are bounded and validated. A proposal never changes the wiki.

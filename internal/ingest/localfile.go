@@ -34,6 +34,13 @@ type Source struct {
 	SourceType   string
 	OriginalFile OriginalFile
 	PageCount    int
+	PageSpans    []PDFPageSpan
+}
+
+// PDFPageSpan addresses UTF-8 bytes in the archived extracted transcript.
+type PDFPageSpan struct {
+	Start int `json:"start"`
+	End   int `json:"end"`
 }
 
 type FileInput struct {
@@ -136,7 +143,7 @@ func IngestLocalFile(ctx context.Context, input FileInput, limits FileLimits) (S
 		if !bytes.HasPrefix(input.Bytes, []byte("%PDF-")) {
 			return Source{}, fileError("INVALID_FILE_TYPE", "The selected .pdf file does not have a PDF signature")
 		}
-		transcript, pages, err := extractPDFSubprocess(ctx, input.Bytes, limits)
+		transcript, pages, spans, err := extractPDFSubprocess(ctx, input.Bytes, limits)
 		if err != nil {
 			return Source{}, err
 		}
@@ -144,6 +151,7 @@ func IngestLocalFile(ctx context.Context, input FileInput, limits FileLimits) (S
 		source.OriginalFile.MediaType = "application/pdf"
 		source.Transcript = transcript
 		source.PageCount = pages
+		source.PageSpans = spans
 		return source, nil
 	case (extension == ".md" || extension == ".markdown") && (kind == "" || kind == "application/octet-stream" || kind == "text/markdown" || kind == "text/plain"):
 		source.SourceType = "markdown"
@@ -164,16 +172,17 @@ func IngestLocalFile(ctx context.Context, input FileInput, limits FileLimits) (S
 }
 
 type pdfWorkerResult struct {
-	Transcript string `json:"transcript,omitempty"`
-	PageCount  int    `json:"pageCount,omitempty"`
-	Code       string `json:"code,omitempty"`
-	Message    string `json:"message,omitempty"`
+	Transcript string        `json:"transcript,omitempty"`
+	PageCount  int           `json:"pageCount,omitempty"`
+	PageSpans  []PDFPageSpan `json:"pageSpans,omitempty"`
+	Code       string        `json:"code,omitempty"`
+	Message    string        `json:"message,omitempty"`
 }
 
-func extractPDFSubprocess(ctx context.Context, input []byte, limits FileLimits) (string, int, error) {
+func extractPDFSubprocess(ctx context.Context, input []byte, limits FileLimits) (string, int, []PDFPageSpan, error) {
 	self, err := os.Executable()
 	if err != nil {
-		return "", 0, fileError("PDF_PARSE_FAILED", "The PDF could not be parsed")
+		return "", 0, nil, fileError("PDF_PARSE_FAILED", "The PDF could not be parsed")
 	}
 	ctx, cancel := context.WithTimeout(ctx, limits.PDFTimeout)
 	defer cancel()
@@ -184,24 +193,56 @@ func extractPDFSubprocess(ctx context.Context, input []byte, limits FileLimits) 
 	command.Stderr = io.Discard
 	if err := command.Run(); err != nil {
 		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-			return "", 0, fileError("PDF_PARSE_FAILED", "PDF text extraction timed out")
+			return "", 0, nil, fileError("PDF_PARSE_FAILED", "PDF text extraction timed out")
 		}
-		return "", 0, fileError("PDF_PARSE_FAILED", "The PDF could not be parsed")
+		return "", 0, nil, fileError("PDF_PARSE_FAILED", "The PDF could not be parsed")
 	}
 	if output.Len() > limits.MaxExtractedChars*4+64*1024 {
-		return "", 0, fileError("PDF_PARSE_FAILED", "The PDF could not be parsed")
+		return "", 0, nil, fileError("PDF_PARSE_FAILED", "The PDF could not be parsed")
 	}
 	var result pdfWorkerResult
 	if err := json.Unmarshal(output.Bytes(), &result); err != nil {
-		return "", 0, fileError("PDF_PARSE_FAILED", "The PDF could not be parsed")
+		return "", 0, nil, fileError("PDF_PARSE_FAILED", "The PDF could not be parsed")
 	}
 	if result.Code != "" {
-		return "", 0, &FileError{result.Code, result.Message}
+		return "", 0, nil, &FileError{result.Code, result.Message}
 	}
-	if result.PageCount < 1 || result.PageCount > limits.MaxPDFPages || result.Transcript == "" {
-		return "", 0, fileError("PDF_PARSE_FAILED", "The PDF could not be parsed")
+	if result.PageCount < 1 || result.PageCount > limits.MaxPDFPages || result.Transcript == "" || ValidatePDFPageSpans(result.Transcript, result.PageCount, result.PageSpans) != nil {
+		return "", 0, nil, fileError("PDF_PARSE_FAILED", "The PDF could not be parsed")
 	}
-	return result.Transcript, result.PageCount, nil
+	return result.Transcript, result.PageCount, result.PageSpans, nil
+}
+
+// PDFPageFromOriginal locates a legacy archive page using immutable original bytes.
+func PDFPageFromOriginal(ctx context.Context, original []byte, page int) (string, error) {
+	transcript, count, spans, err := extractPDFSubprocess(ctx, original, defaultLimits(FileLimits{}))
+	if err != nil || page < 1 || page > count {
+		return "", errors.New("archived PDF page could not be extracted from its original")
+	}
+	span := spans[page-1]
+	return transcript[span.Start:span.End], nil
+}
+
+// ValidatePDFPageSpans checks every boundary against the full archived text.
+func ValidatePDFPageSpans(transcript string, pageCount int, spans []PDFPageSpan) error {
+	if pageCount < 1 || pageCount > 500 || len(spans) != pageCount {
+		return errors.New("PDF page boundaries are invalid")
+	}
+	var reconstructed strings.Builder
+	for index, span := range spans {
+		if span.Start < 0 || span.End <= span.Start || span.End > len(transcript) {
+			return errors.New("PDF page boundaries are invalid")
+		}
+		if index > 0 {
+			reconstructed.WriteString("\n\n")
+		}
+		reconstructed.WriteString(fmt.Sprintf("## PDF page %d\n\n", index+1))
+		reconstructed.WriteString(transcript[span.Start:span.End])
+	}
+	if reconstructed.String() != transcript {
+		return errors.New("PDF page boundaries do not match extracted text")
+	}
+	return nil
 }
 
 // RunPDFWorker is the isolated --pdf-worker executable entrypoint.
@@ -221,8 +262,8 @@ func RunPDFWorker(args []string, in io.Reader, out io.Writer) error {
 	if err != nil || len(input) > 25*1024*1024 {
 		return errors.New("invalid PDF worker input")
 	}
-	transcript, pages, err := extractPDFDirect(input, maxPages, maxChars)
-	result := pdfWorkerResult{Transcript: transcript, PageCount: pages}
+	transcript, pages, spans, err := extractPDFDirect(input, maxPages, maxChars)
+	result := pdfWorkerResult{Transcript: transcript, PageCount: pages, PageSpans: spans}
 	if err != nil {
 		var fileErr *FileError
 		if errors.As(err, &fileErr) {
@@ -234,40 +275,47 @@ func RunPDFWorker(args []string, in io.Reader, out io.Writer) error {
 	return json.NewEncoder(out).Encode(result)
 }
 
-func extractPDFDirect(input []byte, maxPages, maxChars int) (string, int, error) {
+func extractPDFDirect(input []byte, maxPages, maxChars int) (string, int, []PDFPageSpan, error) {
 	if !bytes.HasPrefix(input, []byte("%PDF-")) {
-		return "", 0, fileError("INVALID_FILE_TYPE", "The selected .pdf file does not have a PDF signature")
+		return "", 0, nil, fileError("INVALID_FILE_TYPE", "The selected .pdf file does not have a PDF signature")
 	}
 	document, err := pdf.NewReader(bytes.NewReader(input), int64(len(input)))
 	if err != nil {
 		if strings.Contains(strings.ToLower(err.Error()), "password") || strings.Contains(strings.ToLower(err.Error()), "encrypt") {
-			return "", 0, fileError("PDF_ENCRYPTED", "Password-protected PDFs are not supported")
+			return "", 0, nil, fileError("PDF_ENCRYPTED", "Password-protected PDFs are not supported")
 		}
-		return "", 0, fileError("PDF_PARSE_FAILED", "The PDF could not be parsed")
+		return "", 0, nil, fileError("PDF_PARSE_FAILED", "The PDF could not be parsed")
 	}
 	pageCount := document.NumPage()
 	if pageCount > maxPages {
-		return "", 0, fileError("PDF_TOO_MANY_PAGES", fmt.Sprintf("PDF has %d pages; maximum is %d", pageCount, maxPages))
+		return "", 0, nil, fileError("PDF_TOO_MANY_PAGES", fmt.Sprintf("PDF has %d pages; maximum is %d", pageCount, maxPages))
 	}
-	sections := make([]string, 0, pageCount)
+	var transcript strings.Builder
+	spans := make([]PDFPageSpan, 0, pageCount)
 	charCount := 0
 	for page := 1; page <= pageCount; page++ {
 		text, err := document.Page(page).GetPlainText(nil)
 		if err != nil {
-			return "", 0, fileError("PDF_PARSE_FAILED", "The PDF could not be parsed")
+			return "", 0, nil, fileError("PDF_PARSE_FAILED", "The PDF could not be parsed")
 		}
 		text = strings.TrimSpace(strings.ReplaceAll(strings.ReplaceAll(text, "\r\n", "\n"), "\r", "\n"))
 		charCount += len(utf16.Encode([]rune(text)))
 		if charCount > maxChars {
-			return "", 0, fileError("INPUT_TOO_LARGE", "Extracted PDF text exceeds the configured size limit")
+			return "", 0, nil, fileError("INPUT_TOO_LARGE", "Extracted PDF text exceeds the configured size limit")
 		}
 		if text == "" {
 			text = "[No extractable text]"
 		}
-		sections = append(sections, fmt.Sprintf("## PDF page %d\n\n%s", page, text))
+		if page > 1 {
+			transcript.WriteString("\n\n")
+		}
+		transcript.WriteString(fmt.Sprintf("## PDF page %d\n\n", page))
+		start := transcript.Len()
+		transcript.WriteString(text)
+		spans = append(spans, PDFPageSpan{Start: start, End: transcript.Len()})
 	}
 	if charCount == 0 {
-		return "", 0, fileError("PDF_NO_TEXT", "The PDF has no extractable text; scanned PDFs require OCR before ingestion")
+		return "", 0, nil, fileError("PDF_NO_TEXT", "The PDF has no extractable text; scanned PDFs require OCR before ingestion")
 	}
-	return strings.Join(sections, "\n\n"), pageCount, nil
+	return transcript.String(), pageCount, spans, nil
 }

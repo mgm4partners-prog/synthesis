@@ -22,6 +22,7 @@ import (
 
 	"github.com/The-Strategy-Unit/synthesis/internal/app"
 	"github.com/The-Strategy-Unit/synthesis/internal/catalogue"
+	"github.com/The-Strategy-Unit/synthesis/internal/ingest"
 	"github.com/The-Strategy-Unit/synthesis/internal/provider"
 	"github.com/The-Strategy-Unit/synthesis/internal/vault"
 	"github.com/The-Strategy-Unit/synthesis/internal/wiki"
@@ -92,7 +93,6 @@ var (
 	notePath          = regexp.MustCompile(`^/api/notes/(\d+)$`)
 	sourcePath        = regexp.MustCompile(`^/api/sources/(\d+)$`)
 	sourceContentPath = regexp.MustCompile(`^/api/sources/(\d+)/content$`)
-	pdfPageMarker     = regexp.MustCompile(`(?m)^## PDF page \d+\n\n`)
 	vaultJobGate      sync.Mutex
 )
 
@@ -452,6 +452,7 @@ func (h Handler) sourceDetail(w http.ResponseWriter, r *http.Request, id int64) 
 		if content, err := os.ReadFile(note.FilePath); err == nil {
 			if sourcePages := wiki.SourcePages(string(content), source.ContentHash); sourcePages != nil {
 				item["sourcePages"] = sourcePages
+				item["sourcePageRange"] = wiki.FormatPageRanges(sourcePages)
 			}
 		} else if !errors.Is(err, os.ErrNotExist) {
 			return err
@@ -489,17 +490,19 @@ func (h Handler) sourceContent(w http.ResponseWriter, r *http.Request, id int64)
 		if page < 1 || page > archived.PageCount {
 			return failure(400, "INVALID_INPUT", "Invalid PDF page")
 		}
-		marker := regexp.MustCompile(fmt.Sprintf(`(?m)^## PDF page %d\n\n`, page)).FindStringIndex(text)
-		if marker == nil {
-			return failure(422, "SOURCE_ARCHIVE_INVALID", "The archived PDF text is missing the requested page")
-		}
-		text = text[marker[1]:]
-		if next := pdfPageMarker.FindStringIndex(text); next != nil {
-			text = text[:next[0]]
+		if len(archived.PageSpans) > 0 {
+			span := archived.PageSpans[page-1]
+			text = text[span.Start:span.End]
+		} else {
+			text, err = ingest.PDFPageFromOriginal(r.Context(), archived.OriginalFile.Bytes, page)
+			if err != nil {
+				return failure(422, "SOURCE_ARCHIVE_INVALID", "The archived PDF page could not be extracted from its original")
+			}
 		}
 		text = strings.TrimSpace(text)
 		result["page"] = page
 		result["pageCount"] = archived.PageCount
+		result["pageLabel"] = fmt.Sprintf("Page %d of %d", page, archived.PageCount)
 	} else if pageSelected {
 		return failure(400, "INVALID_INPUT", "Page selection is available only for PDF sources")
 	}
@@ -542,6 +545,7 @@ func (h Handler) noteDetail(w http.ResponseWriter, r *http.Request, id int64) er
 		item := map[string]any{"id": source.ID, "title": source.Title, "sourceUrl": source.SourceURL, "sourceType": source.SourceType, "summary": source.Summary, "action": source.Action}
 		if pages := wiki.SourcePages(string(content), source.ContentHash); pages != nil {
 			item["sourcePages"] = pages
+			item["sourcePageRange"] = wiki.FormatPageRanges(pages)
 		}
 		sources = append(sources, item)
 	}
@@ -569,7 +573,21 @@ func (h Handler) noteDetail(w http.ResponseWriter, r *http.Request, id int64) er
 	if err != nil {
 		return err
 	}
-	writeJSON(w, 200, map[string]any{"id": note.ID, "title": note.Title, "source_url": note.SourceURL, "source_type": note.SourceType, "content": string(content), "body": page.Body, "bodyHtml": html, "sources": sources, "claims": claims, "related": graph.Related(id)})
+	related := graph.Related(id)
+	explicitLinks, semanticLinks := 0, 0
+	for _, item := range related {
+		switch item.Kind {
+		case "explicit":
+			explicitLinks++
+		case "semantic":
+			semanticLinks++
+		}
+	}
+	summary := map[string]int{
+		"claimCount": len(claims), "sourceCount": len(sources),
+		"explicitLinkCount": explicitLinks, "semanticLinkCount": semanticLinks,
+	}
+	writeJSON(w, 200, map[string]any{"id": note.ID, "title": note.Title, "source_url": note.SourceURL, "source_type": note.SourceType, "content": string(content), "body": page.Body, "bodyHtml": html, "sources": sources, "claims": claims, "related": related, "evidenceSummary": summary})
 	return nil
 }
 

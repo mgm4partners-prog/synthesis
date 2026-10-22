@@ -40,17 +40,19 @@ type ArchivedSource struct {
 	SourceType            string
 	OriginalFile          *ingest.OriginalFile
 	PageCount             int
+	PageSpans             []ingest.PDFPageSpan
 }
 
 type sourceMetadata struct {
-	ContentHash       string  `json:"contentHash"`
-	Title             string  `json:"title"`
-	SourceURL         *string `json:"sourceUrl"`
-	SourceType        string  `json:"sourceType"`
-	OriginalFileName  *string `json:"originalFileName,omitempty"`
-	MediaType         *string `json:"mediaType,omitempty"`
-	PageCount         *int    `json:"pageCount,omitempty"`
-	ExtractedTextHash *string `json:"extractedTextHash,omitempty"`
+	ContentHash       string               `json:"contentHash"`
+	Title             string               `json:"title"`
+	SourceURL         *string              `json:"sourceUrl"`
+	SourceType        string               `json:"sourceType"`
+	OriginalFileName  *string              `json:"originalFileName,omitempty"`
+	MediaType         *string              `json:"mediaType,omitempty"`
+	PageCount         *int                 `json:"pageCount,omitempty"`
+	PageSpans         []ingest.PDFPageSpan `json:"pageSpans,omitempty"`
+	ExtractedTextHash *string              `json:"extractedTextHash,omitempty"`
 }
 
 func ordinaryDirectory(path, label string) error {
@@ -199,6 +201,13 @@ func readArchivedSource(directory, directoryHash string) (ArchivedSource, error)
 	if metadata.SourceType == "pdf" && (original == nil || pageCount == 0) {
 		return ArchivedSource{}, fmt.Errorf("archived PDF source %s is missing original bytes or page count", directoryHash)
 	}
+	if metadata.SourceType == "pdf" && metadata.PageSpans != nil {
+		if err := ingest.ValidatePDFPageSpans(string(transcriptBytes), pageCount, metadata.PageSpans); err != nil {
+			return ArchivedSource{}, fmt.Errorf("archived PDF source %s has invalid page boundaries: %w", directoryHash, err)
+		}
+	} else if metadata.SourceType != "pdf" && metadata.PageSpans != nil {
+		return ArchivedSource{}, errors.New("non-PDF source has PDF page boundaries")
+	}
 	verified := original == nil
 	if metadata.ExtractedTextHash != nil {
 		if !shaPattern.MatchString(*metadata.ExtractedTextHash) {
@@ -220,7 +229,7 @@ func readArchivedSource(directory, directoryHash string) (ArchivedSource, error)
 	return ArchivedSource{
 		ContentHash: directoryHash, ExtractedTextVerified: verified,
 		Transcript: string(transcriptBytes), Title: title, SourceURL: sourceURL,
-		SourceType: metadata.SourceType, OriginalFile: original, PageCount: pageCount,
+		SourceType: metadata.SourceType, OriginalFile: original, PageCount: pageCount, PageSpans: metadata.PageSpans,
 	}, nil
 }
 

@@ -117,8 +117,9 @@ model output reliable. Cross-source proposals always require human review.
 
 - Source markers on claims link back to immutable archived evidence.
 - PDF citations open the corresponding extracted page. New uploaded-file
-  extractions carry their own integrity hash; older vaults disclose when only
-  the immutable original can be verified.
+  extractions carry their own integrity hash and exact page boundaries; older
+  PDF archives locate pages from the immutable original. Older vaults disclose
+  when only the original can be verified.
 - Blue graph edges are reviewed wiki links stored in Markdown.
 - Grey edges are mutual embedding-neighbour suggestions, not facts or confidence
   scores.

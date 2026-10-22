@@ -1,5 +1,3 @@
-import { formatPageRanges } from "./review_workflow.js";
-
 export function initialReaderState() {
   return {
     evidenceOpen: true,
@@ -36,18 +34,6 @@ export function reduceReaderState(state, action) {
   }
 }
 
-export function evidenceSummary(page) {
-  const related = Array.isArray(page?.related) ? page.related : [];
-  return {
-    claimCount: Array.isArray(page?.claims) ? page.claims.length : 0,
-    explicitLinkCount:
-      related.filter((item) => item.kind === "explicit").length,
-    semanticLinkCount:
-      related.filter((item) => item.kind === "semantic").length,
-    sourceCount: Array.isArray(page?.sources) ? page.sources.length : 0,
-  };
-}
-
 export function compactEvidenceText(value, maxLength = 180) {
   const fullText = String(value ?? "").replace(/\s+/g, " ").trim();
   if (fullText.length <= maxLength) {
@@ -66,7 +52,7 @@ export function compactEvidenceText(value, maxLength = 180) {
 }
 
 export function evidenceSourceLocation(source) {
-  const pages = formatPageRanges(source?.sourcePages);
+  const pages = source?.sourcePageRange;
   return pages ? `pages ${pages}` : null;
 }
 

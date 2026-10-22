@@ -51,4 +51,11 @@ func TestPDFWorkerExtractsTrackedDocument(t *testing.T) {
 	if result.Code != "" || result.PageCount < 1 || len(result.Transcript) < 100 || result.Transcript[:13] != "## PDF page 1" {
 		t.Fatalf("PDF extraction failed: code=%q pages=%d text length=%d", result.Code, result.PageCount, len(result.Transcript))
 	}
+	if err := ValidatePDFPageSpans(result.Transcript, result.PageCount, result.PageSpans); err != nil {
+		t.Fatalf("PDF page boundaries are invalid: %v", err)
+	}
+	result.PageSpans[0].End--
+	if err := ValidatePDFPageSpans(result.Transcript, result.PageCount, result.PageSpans); err == nil {
+		t.Fatal("modified PDF page boundary was accepted")
+	}
 }

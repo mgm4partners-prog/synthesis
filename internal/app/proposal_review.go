@@ -25,11 +25,12 @@ type ProposalSourceView struct {
 }
 
 type ProposalChangeView struct {
-	Action      string    `json:"action"`
-	PageID      *int64    `json:"pageId,omitempty"`
-	Page        wiki.Page `json:"page"`
-	Markdown    string    `json:"markdown"`
-	SourcePages []int     `json:"sourcePages,omitempty"`
+	Action          string    `json:"action"`
+	PageID          *int64    `json:"pageId,omitempty"`
+	Page            wiki.Page `json:"page"`
+	Markdown        string    `json:"markdown"`
+	SourcePages     []int     `json:"sourcePages,omitempty"`
+	SourcePageRange string    `json:"sourcePageRange"`
 }
 
 type ProposalReview struct {
@@ -73,9 +74,10 @@ func proposalReview(ctx context.Context, db *catalogue.DB, record catalogue.Prop
 		view.Draft = &validated
 	}
 	for _, change := range proposal.ReviewedChanges {
+		pages := wiki.SourcePages(change.Markdown, source.ContentHash)
 		view.Changes = append(view.Changes, ProposalChangeView{
 			Action: change.Action, PageID: change.PageID, Page: change.Page,
-			Markdown: change.Markdown, SourcePages: wiki.SourcePages(change.Markdown, source.ContentHash),
+			Markdown: change.Markdown, SourcePages: pages, SourcePageRange: wiki.FormatPageRanges(pages),
 		})
 	}
 	return view, nil

@@ -84,3 +84,22 @@ func TestMarkdownHTMLDoesNotExecuteRawHTML(t *testing.T) {
 		t.Fatalf("unsafe or invalid HTML: %s", html)
 	}
 }
+
+func TestFormatPageRanges(t *testing.T) {
+	for _, test := range []struct {
+		name  string
+		pages []int
+		want  string
+	}{
+		{"empty", nil, ""},
+		{"invalid", []int{0, -1}, ""},
+		{"single", []int{4}, "4"},
+		{"mixed", []int{8, 3, 2, 3, 0, -2, 7, 10}, "2–3, 7–8, 10"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if got := FormatPageRanges(test.pages); got != test.want {
+				t.Fatalf("FormatPageRanges(%v) = %q, want %q", test.pages, got, test.want)
+			}
+		})
+	}
+}
