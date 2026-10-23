@@ -109,9 +109,12 @@ function renderShell() {
     "aria-expanded",
     String(!shellState.pageListCollapsed),
   );
-  pageListToggle.textContent = shellState.pageListCollapsed
-    ? "Show page list"
-    : "Hide page list";
+  const pageListLabel = shellState.pageListCollapsed
+    ? "Expand wiki pages"
+    : "Collapse wiki pages";
+  pageListToggle.setAttribute("aria-label", pageListLabel);
+  pageListToggle.title = pageListLabel;
+  pageListToggle.textContent = shellState.pageListCollapsed ? "›" : "‹";
   wikiPageSidebar.setAttribute(
     "aria-hidden",
     String(shellState.pageListCollapsed),
@@ -119,6 +122,7 @@ function renderShell() {
   primaryNavigation.inert = graphMaximized ||
     (isMobile ? !shellState.navigationOpen : shellState.navigationCollapsed);
   workspaceCollapse.inert = graphMaximized;
+  pageListToggle.inert = graphMaximized;
   wikiPageSidebar.inert = graphMaximized || shellState.pageListCollapsed;
   sourcePanel.inert = graphMaximized || !shellState.sourceOpen;
   appTopbar.inert = graphMaximized || shellState.sourceOpen;

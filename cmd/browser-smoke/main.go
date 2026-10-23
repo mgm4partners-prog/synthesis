@@ -24,6 +24,7 @@ import (
 	"github.com/The-Strategy-Unit/synthesis/internal/vault"
 	"github.com/The-Strategy-Unit/synthesis/internal/wiki"
 	"github.com/chromedp/chromedp"
+	"github.com/chromedp/chromedp/kb"
 )
 
 func browserCandidates() []string {
@@ -167,6 +168,31 @@ func waitForBrowser(ctx context.Context, expression string) error {
 		time.Sleep(100 * time.Millisecond)
 	}
 	return fmt.Errorf("browser condition did not become true: %s", expression)
+}
+
+func checkPageListChevron(ctx context.Context) error {
+	valid, err := chromedp.Run(ctx, chromedp.Evaluate[bool](`(() => {
+  const button = document.querySelector('#page-list-toggle');
+  const pane = document.querySelector('#sidebar');
+  const toggle = button.getBoundingClientRect();
+  const sidebar = pane.getBoundingClientRect();
+  const onBoundary = innerWidth > 650
+   ? Math.abs((toggle.left + toggle.right) / 2 - sidebar.right) < 2
+   : Math.abs((toggle.top + toggle.bottom) / 2 - sidebar.bottom) < 2;
+  button.focus(); button.click();
+  const collapsed = getComputedStyle(pane).display === 'none' && pane.inert &&
+   button.getAttribute('aria-expanded') === 'false' &&
+   button.getAttribute('aria-label') === 'Expand wiki pages' && document.activeElement === button;
+  const collapsedBounds = button.getBoundingClientRect();
+  const visible = collapsedBounds.left >= 0 && collapsedBounds.right <= innerWidth && collapsedBounds.width > 0;
+  button.click();
+  return onBoundary && collapsed && visible && !pane.inert &&
+   button.getAttribute('aria-expanded') === 'true' && !document.querySelector('.knowledge-toolbar').contains(button);
+ })()`))
+	if err != nil || !valid {
+		return fmt.Errorf("wiki pages chevron is misplaced or inaccessible: %v", err)
+	}
+	return nil
 }
 
 func smoke(executable, browser string) error {
@@ -334,6 +360,9 @@ func smoke(executable, browser string) error {
 		if err != nil || !clear {
 			return fmt.Errorf("top bar controls overlap or leave the viewport at %dpx: %v", width, err)
 		}
+		if err := checkPageListChevron(browserCtx); err != nil {
+			return fmt.Errorf("at %dpx: %w", width, err)
+		}
 	}
 	if _, err := chromedp.Run(browserCtx, chromedp.EmulateViewport(1280, 800)); err != nil {
 		return err
@@ -485,6 +514,18 @@ func smoke(executable, browser string) error {
 		return err
 	}
 	if err := waitForBrowser(browserCtx, `!document.querySelector('#graph-panel').classList.contains('hidden')`); err != nil {
+		return err
+	}
+	if _, err := chromedp.Run(browserCtx, chromedp.Click(chromedp.CSS(`#graph-maximize`))); err != nil {
+		return err
+	}
+	if err := waitForBrowser(browserCtx, `document.querySelector('#graph-panel').getAttribute('role') === 'dialog' && document.querySelector('#page-list-toggle').inert`); err != nil {
+		return err
+	}
+	if _, err := chromedp.Run(browserCtx, chromedp.KeyEvent(kb.Escape)); err != nil {
+		return err
+	}
+	if err := waitForBrowser(browserCtx, `!document.querySelector('#page-list-toggle').inert && document.activeElement === document.querySelector('#graph-maximize')`); err != nil {
 		return err
 	}
 	if _, err := chromedp.Run(browserCtx, chromedp.Click(chromedp.CSS(`#connection-proposals-open`))); err != nil {

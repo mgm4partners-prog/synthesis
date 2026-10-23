@@ -132,7 +132,7 @@
           </div>
         </nav>
 
-        <button id="workspace-collapse" type="button"
+        <button id="workspace-collapse" class="pane-toggle" type="button"
           aria-label="Collapse workspace navigation"
           aria-controls="primary-nav" aria-expanded="true">‹</button>
 
@@ -141,10 +141,6 @@
             <header class="knowledge-toolbar">
               <h1 id="workspace-title" tabindex="-1">Compiled wiki</h1>
               <div class="workspace-actions">
-                <button id="page-list-toggle" class="workspace-secondary"
-                  type="button" aria-controls="sidebar" aria-expanded="true">
-                  Hide page list
-                </button>
                 <button id="evidence-toggle" class="workspace-secondary hidden"
                   type="button" aria-controls="evidence-panel"
                   aria-expanded="true">Evidence</button>
@@ -195,6 +191,9 @@
                   role="status" aria-live="polite"></p>
                 <ul id="note-list"></ul>
               </aside>
+              <button id="page-list-toggle" class="pane-toggle" type="button"
+                aria-label="Collapse wiki pages" aria-controls="sidebar"
+                aria-expanded="true">‹</button>
 
               <section id="reader-panel" aria-label="Wiki page">
                 <div id="reader-empty" class="reader-empty">

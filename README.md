@@ -126,6 +126,9 @@ Trusted-video batches can automatically select every staged change only after an
 exact, count-specific confirmation. This saves review clicks; it does not make
 model output reliable. Cross-source proposals always require human review.
 
+Use the chevrons beside **Workspace** and **Wiki pages** to collapse or reopen
+either pane. On narrow screens, the Wiki pages chevron sits below the page list.
+
 ## Evidence and connections
 
 - Source markers on claims link back to immutable archived evidence.
