@@ -100,11 +100,15 @@ two sources. A source waiting for review points to Review first.
    without an AI provider.
 3. **Read**: navigate wiki pages, source evidence, keyword or semantic search,
    and the graph.
-4. **Connections**: start with the collapsible page-pair list, then use the
-   graph to explore further. The list shows reviewed wiki links and similarity
-   suggestions. Open either page to inspect its evidence. Review relationship
-   proposals in **Synthesis review**; a proposal becomes a wiki link only after
-   review.
+4. **Connections**: click a graph node or its title to explore its neighbours,
+   double-click either to read its wiki page, or double-click blank space to
+   clear focus. The graph settles in about 1.3 seconds; pressing a node stops
+   it for selection.
+   Selecting a page title in the graph's list focuses its node. Keyboard users
+   can press Space to focus a node and Enter to open it. **Page pairs and
+   explanations** starts collapsed; open it for a readable list of reviewed
+   links and similarity suggestions. Review relationship proposals in
+   **Synthesis review**; a proposal becomes a wiki link only after review.
 5. **Ask wiki**: generate an answer from compiled pages and save it only after
    review.
 6. **Maintain**: use **Verify vault**, run wiki health checks, and export the

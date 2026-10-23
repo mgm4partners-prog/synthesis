@@ -11,7 +11,6 @@ export function createGraphWorkspace({
   const graphSearchLegend = document.getElementById("legend-search-match");
   const graphFocusContext = document.getElementById("graph-focus-context");
   const graphFocusSummary = document.getElementById("graph-focus-summary");
-  const graphFocusOpen = document.getElementById("graph-focus-open");
   const graphPageFilter = document.getElementById("graph-page-filter");
   const graphPageList = document.getElementById("graph-page-list");
   const graphPageCount = document.getElementById("graph-page-count");
@@ -34,7 +33,7 @@ export function createGraphWorkspace({
   const renderer = createGraphRenderer({
     graphElement, getConfig, getFocusId: () => focusId,
     setGraphFocus: setFocus, clearGraphFocus: clearFocus,
-    renderGraphPageList: renderDirectory,
+    renderGraphPageList: renderDirectory, openNote: loadNote,
   });
 
   function show() {
@@ -68,7 +67,9 @@ export function createGraphWorkspace({
     graphPageList.setAttribute("aria-busy", "true");
     connectionGroups.setAttribute("aria-busy", "true");
     try {
-      const data = await api(`graph?${params}`, { signal: controller.signal });
+      const data = await api(`graph?${params}`, {
+        signal: controller.signal, progress: false,
+      });
       if (sequence !== requestSequence) return;
       const recovering = unavailable;
       view = data;
@@ -236,16 +237,13 @@ export function createGraphWorkspace({
   connectionFilter.addEventListener("input", () => scheduleRefresh());
   document.getElementById("graph-search-clear").addEventListener("click", onClearSearch);
   document.getElementById("graph-focus-clear").addEventListener("click", clearFocus);
-  graphFocusOpen.addEventListener("click", () => {
-    if (focusId !== null) void loadNote(focusId);
-  });
   graphPageList.addEventListener("click", (event) => {
     const button = event.target.closest("button[data-page-id]");
     if (!button) return;
     renderer.setAutoFit(false);
     setFocus(Number(button.dataset.pageId));
     renderer.reveal(focusId);
-    graphFocusOpen.focus({ preventScroll: true });
+    renderer.focus(focusId);
   });
 
   return {

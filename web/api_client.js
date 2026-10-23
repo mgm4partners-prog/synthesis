@@ -49,7 +49,7 @@ export function createApiClient({ onMutation }) {
 
   async function api(path, opts = {}) {
     const { progress, refreshUsage = true, ...fetchOptions } = opts;
-    const finishOperation = beginOperation(
+    const finishOperation = progress === false ? () => {} : beginOperation(
       progress?.message,
       progress?.status,
     );

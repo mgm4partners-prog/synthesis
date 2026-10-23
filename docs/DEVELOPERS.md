@@ -61,6 +61,23 @@ at the compatibility URL `/app.bundle.js`; it does not rewrite JavaScript import
 or load the obsolete bundle. Add new modules to both the explicit embed list in
 `main.go` and the static allowlist in `internal/http/static.go`.
 
+Graph interaction stays in `graph_renderer.js`: clicks on circles or their
+titles focus pages; double-clicks open them. Titles retain their positions
+between clicks. Double-clicks on blank SVG space clear focus without zooming.
+Graph refreshes use their local loading states (`progress: false`), so the
+global operation banner cannot move a node between its two clicks.
+Enter opens the keyboard-focused node; Space focuses its connections.
+Selecting a directory title transfers keyboard focus to its graph node. A short
+cooling schedule paints the full settling motion in about 1.3 seconds at 60 Hz.
+Auto-fit follows the expanding layout until it settles or the user takes over.
+Node presses or keyboard focus stop movement and cancel a pending auto-fit;
+only a drag beyond five pixels reheats the layout. Resizing preserves a stopped
+layout and never cools a new animation prematurely.
+Reduced-motion settling remains bounded and cancellable. The graph reports
+`aria-busy` while settling. Page-pair explanations start collapsed. The Wiki
+pages chevron stays outside its collapsible pane so it remains reachable;
+its placement follows the vertical pane boundary at 650px and below.
+
 ## Quality gates
 
 ```bash

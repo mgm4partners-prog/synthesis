@@ -7,7 +7,7 @@ const { forceCenter, forceCollide, forceLink, forceManyBody, forceSimulation,
 // D3 owns screen geometry and interaction; callers supply graph data and focus.
 export function createGraphRenderer({
   graphElement, getConfig, getFocusId, setGraphFocus, clearGraphFocus,
-  renderGraphPageList,
+  renderGraphPageList, openNote,
 }) {
   let simulation = null;
   let generation = 0;
@@ -20,17 +20,27 @@ export function createGraphRenderer({
   function stop() {
     generation++;
     simulation?.stop();
+    graphElement.setAttribute("aria-busy", "false");
+  }
+
+  function stopForInteraction() {
+    graphAutoFitPending = false;
+    stop();
   }
 
   function resize() {
     const width = Math.max(graphElement.clientWidth, 1);
     const height = Math.max(graphElement.clientHeight, 1);
+    const viewport = graphElement.viewBox.baseVal;
+    if (viewport.width === width && viewport.height === height) return;
     select(graphElement).attr("viewBox", `0 0 ${width} ${height}`);
     if (simulation) {
-      simulation.force("center", forceCenter(width / 2, height / 2)).alpha(0.12);
-      if (matchMedia("(prefers-reduced-motion: reduce)").matches) {
-        simulation.stop().tick();
-      } else simulation.restart();
+      simulation.force("center", forceCenter(width / 2, height / 2));
+      if (graphElement.getAttribute("aria-busy") === "true" &&
+        !matchMedia("(prefers-reduced-motion: reduce)").matches) {
+        // Initial ResizeObserver delivery must not cool a new layout early.
+        simulation.alpha(Math.max(simulation.alpha(), 0.12)).restart();
+      }
     }
     refreshGraphPositions();
   }
@@ -53,9 +63,12 @@ export function createGraphRenderer({
     const height = Math.max(graphElement.clientHeight, 1);
     svg.attr("viewBox", `0 0 ${width} ${height}`);
     svg.selectAll("*").remove();
+    svg.on(".graph-labels", null);
     renderGraphPageList();
-    svg.on("click.graph-focus", (event) => {
-      if (event.target === svg.node()) clearGraphFocus();
+    svg.on("dblclick.graph-focus", (event) => {
+      if (event.target !== svg.node()) return;
+      event.preventDefault();
+      clearGraphFocus();
     });
 
     if (graphUnavailable) {
@@ -86,8 +99,16 @@ export function createGraphRenderer({
     let transform = zoomIdentity;
     let hoveredId = null;
     let keyboardId = null;
+    let labelPointerActive = false;
     let highlightedIds = new Set();
     let previousLabelIds = new Set();
+    svg.on("pointermove.graph-labels", (event) => {
+      if (!labelPointerActive || event.target.closest("text.label")) return;
+      labelPointerActive = false;
+      refreshGraphFocusHighlight();
+    }).on("pointerleave.graph-labels", () => {
+      labelPointerActive = false;
+    });
     const zoomBehavior = zoom()
       .scaleExtent([0.01, 4])
       .on("start", (event) => {
@@ -96,11 +117,13 @@ export function createGraphRenderer({
       .on("zoom", (event) => {
         transform = event.transform;
         g.attr("transform", event.transform);
-        updateGraphLabels();
+        updateGraphLabels(true);
         tooltip.classed("hidden", true);
       });
     svg.property("__zoom", zoomIdentity);
     svg.call(zoomBehavior);
+    // Double-click belongs to page navigation and focus, rather than zoom.
+    svg.on("dblclick.zoom", null);
 
     const link = g.append("g")
       .attr("class", "links")
@@ -119,6 +142,20 @@ export function createGraphRenderer({
 
     function nodeRadius(d) {
       return nodeConnectivity.get(d.id)?.radius ?? 6;
+    }
+
+    function focusPage(event, datum) {
+      event.stopPropagation();
+      if (event.detail > 1) return;
+      stopForInteraction();
+      setGraphFocus(datum.id);
+    }
+
+    function openPage(event, datum) {
+      event.preventDefault();
+      event.stopPropagation();
+      stopForInteraction();
+      void openNote(datum.id);
     }
 
     const halo = g.append("g")
@@ -166,25 +203,24 @@ export function createGraphRenderer({
                 : "suggestions"
             }${
               graphSearch?.matchedIds.has(d.id) ? " (direct search result)" : ""
-            }`;
+            }. Press Enter to open the wiki page; Space to focus connections.`;
         },
       )
       .style("cursor", "pointer")
-      .on("click", (event, d) => {
-        event.stopPropagation();
-        graphAutoFitPending = false;
-        setGraphFocus(d.id);
-      })
+      .on("click", focusPage)
+      .on("dblclick", openPage)
       .on("keydown", (event, d) => {
         if (event.key !== "Enter" && event.key !== " ") return;
         event.preventDefault();
-        graphAutoFitPending = false;
-        setGraphFocus(d.id);
+        stopForInteraction();
+        if (event.key === "Enter") void openNote(d.id);
+        else setGraphFocus(d.id);
       })
       .on("focus", (event, d) => {
-        graphAutoFitPending = false;
+        stopForInteraction();
         keyboardId = d.id;
-        revealGraphNode(d.id);
+        // Panning on pointer focus moves the node between a double-click's clicks.
+        if (event.currentTarget.matches(":focus-visible")) revealGraphNode(d.id);
         refreshGraphFocusHighlight();
         showGraphTooltip(event, d);
       })
@@ -217,7 +253,20 @@ export function createGraphRenderer({
         "is-search-match",
         (datum) => graphSearch?.matchedIds.has(datum.id) ?? false,
       )
-      .style("pointer-events", "none");
+      .on("mousedown", (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        stopForInteraction();
+        // Focusing changes label priority; keep the hit target between clicks.
+        labelPointerActive = true;
+      })
+      .on("click", focusPage)
+      .on("dblclick", openPage)
+      .on("mouseover", showGraphTooltip)
+      .on("mousemove", showGraphTooltip)
+      .on("mouseleave", () => {
+        tooltip.classed("hidden", true);
+      });
 
     const measurement = document.createElement("canvas").getContext("2d");
     measurement.font = `500 13px ${getComputedStyle(graphElement).fontFamily}`;
@@ -225,7 +274,9 @@ export function createGraphRenderer({
     const labelMetrics = new Map();
     let measuredWidth = 0;
 
-    function updateGraphLabels() {
+    function updateGraphLabels(geometryChanged = false) {
+      if (geometryChanged) labelPointerActive = false;
+      if (labelPointerActive) return;
       const viewport = graphElement.viewBox.baseVal;
       const maxWidth = Math.min(180, viewport.width - 24);
       if (measuredWidth !== maxWidth) {
@@ -305,9 +356,10 @@ export function createGraphRenderer({
       }
       const viewport = graphElement.viewBox.baseVal;
       const x = transform.applyX(datum.x), y = transform.applyY(datum.y);
+      const margin = Math.min(40, viewport.width / 4, viewport.height / 4);
       if (
-        x >= 40 && x <= viewport.width - 40 && y >= 40 &&
-        y <= viewport.height - 40
+        x >= margin && x <= viewport.width - margin && y >= margin &&
+        y <= viewport.height - margin
       ) return;
       svg.call(
         zoomBehavior.transform,
@@ -385,20 +437,31 @@ export function createGraphRenderer({
 
     node.call(
       drag()
+        .clickDistance(5)
         .on("start", (event, d) => {
-          graphAutoFitPending = false;
-          if (!event.active) simulation.alphaTarget(0.3).restart();
-          d.fx = d.x;
-          d.fy = d.y;
-        })
-        .on("drag", (event, d) => {
-          d.fx = event.x;
-          d.fy = event.y;
-        })
-        .on("end", (event, d) => {
-          if (!event.active) simulation.alphaTarget(0);
-          d.fx = null;
-          d.fy = null;
+          stopForInteraction();
+          const startX = event.x;
+          const startY = event.y;
+          let moved = false;
+          event.on("drag", (event) => {
+            if (!moved) {
+              const distance = Math.hypot(
+                event.x - startX,
+                event.y - startY,
+              ) * transform.k;
+              if (distance <= 5) return;
+              moved = true;
+              graphElement.setAttribute("aria-busy", "true");
+              simulation.alphaTarget(0.3).restart();
+            }
+            d.fx = event.x;
+            d.fy = event.y;
+          }).on("end", (event) => {
+            if (!moved) return;
+            if (!event.active) simulation.alphaTarget(0);
+            d.fx = null;
+            d.fy = null;
+          });
         }),
     );
 
@@ -414,7 +477,11 @@ export function createGraphRenderer({
       halo
         .attr("cx", (d) => d.x)
         .attr("cy", (d) => d.y);
-      updateGraphLabels();
+      // Follow the expanding layout until it settles or the user takes over.
+      // Fitting only at the end lets nodes leave the viewport during startup.
+      if (graphAutoFitPending) fitGraphToViewport();
+      // A focus response can resize the view between the two label clicks.
+      else updateGraphLabels();
     }
 
     fitGraphToViewport = () => {
@@ -437,8 +504,10 @@ export function createGraphRenderer({
       fitGraphToViewport();
     }
 
+    graphElement.setAttribute("aria-busy", "true");
     simulation = forceSimulation(graphData.nodes)
       .randomSource(seededGraphRandom())
+      .alphaDecay(0.085)
       .force(
         "link",
         forceLink(graphData.links)
@@ -455,7 +524,14 @@ export function createGraphRenderer({
       )
       .force("center", forceCenter(width / 2, height / 2))
       .on("tick", updateGraphPositions)
-      .on("end", fitSettledGraph);
+      .on("end", () => {
+        graphElement.setAttribute("aria-busy", "false");
+        fitSettledGraph();
+      });
+
+    // Paint the full settling motion in roughly 78 frames (about 1.3 seconds
+    // at 60 Hz). Clicking freezes the target; only a real drag reheats it.
+    updateGraphPositions();
 
     if (matchMedia("(prefers-reduced-motion: reduce)").matches) {
       simulation.stop();
@@ -465,10 +541,11 @@ export function createGraphRenderer({
         const batchSize = Math.min(24, remainingTicks);
         for (let tick = 0; tick < batchSize; tick += 1) simulation.tick();
         remainingTicks -= batchSize;
-        updateGraphPositions();
         if (remainingTicks > 0 && simulation.alpha() > simulation.alphaMin()) {
           requestAnimationFrame(settleBatch);
         } else {
+          updateGraphPositions();
+          graphElement.setAttribute("aria-busy", "false");
           fitSettledGraph();
         }
       };
@@ -483,5 +560,9 @@ export function createGraphRenderer({
     fit() { graphAutoFitPending = false; fitGraphToViewport(); },
     refreshFocus() { refreshGraphFocusHighlight(); },
     reveal(id) { revealGraphNode(id); },
+    focus(id) {
+      select(graphElement).selectAll("circle.node")
+        .filter((datum) => datum.id === id).node()?.focus({ preventScroll: true });
+    },
   };
 }

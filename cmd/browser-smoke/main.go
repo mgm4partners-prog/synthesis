@@ -23,6 +23,8 @@ import (
 	"github.com/The-Strategy-Unit/synthesis/internal/ingest"
 	"github.com/The-Strategy-Unit/synthesis/internal/vault"
 	"github.com/The-Strategy-Unit/synthesis/internal/wiki"
+	"github.com/chromedp/cdproto/cdp"
+	"github.com/chromedp/cdproto/emulation"
 	"github.com/chromedp/chromedp"
 	"github.com/chromedp/chromedp/kb"
 )
@@ -195,6 +197,155 @@ func checkPageListChevron(ctx context.Context) error {
 	return nil
 }
 
+// Find a genuine blank hit target so pointer tests cannot accidentally hit a node.
+func blankGraphPoint(ctx context.Context) (float64, float64, error) {
+	point, err := chromedp.Run(ctx, chromedp.Evaluate[struct {
+		X, Y  float64
+		Found bool
+	}](`(() => {
+  const graph = document.querySelector('#graph');
+  const rect = graph.getBoundingClientRect();
+  for (let y = rect.top + 12; y < rect.bottom - 12; y += 24) {
+   for (let x = rect.left + 12; x < rect.right - 12; x += 24) {
+    if (document.elementFromPoint(x, y) === graph) return {x, y, found: true};
+   }
+  }
+  return {found: false};
+ })()`))
+	if err != nil || !point.Found {
+		return 0, 0, fmt.Errorf("graph has no visible blank space: %v", err)
+	}
+	return point.X, point.Y, nil
+}
+
+func showAnimatedGraph(ctx context.Context) error {
+	// An existing pointer over the new graph must not cancel its entrance.
+	if _, err := chromedp.Run(ctx, chromedp.MouseEvent(chromedp.MouseMoved, 800, 500)); err != nil {
+		return err
+	}
+	animated, err := chromedp.Run(ctx, chromedp.Evaluate[bool](`(async () => {
+  document.querySelector('#connections-view-btn').click();
+  await new Promise(requestAnimationFrame);
+  const graph = document.querySelector('#graph');
+  const positions = () => JSON.stringify([...graph.querySelectorAll('circle.node')].map(node => [node.getAttribute('cx'), node.getAttribute('cy')]));
+  const inView = () => {
+   const box = graph.getBoundingClientRect();
+   return [...graph.querySelectorAll('circle.node')].every(node => {
+    const rect = node.getBoundingClientRect();
+    return rect.left >= box.left && rect.right <= box.right && rect.top >= box.top && rect.bottom <= box.bottom;
+   });
+  };
+  const before = positions();
+  const started = graph.getAttribute('aria-busy') === 'true';
+  let moved = false;
+  for (let frame = 0; frame < 180; frame++) {
+   await new Promise(requestAnimationFrame);
+   if (!inView()) return false;
+   moved ||= before !== positions();
+   if (graph.getAttribute('aria-busy') === 'false') return started && moved;
+  }
+  return false;
+ })()`, chromedp.EvalAwaitPromise))
+	if err != nil || !animated {
+		return fmt.Errorf("graph did not animate and settle on entering Connections: %v", err)
+	}
+	return nil
+}
+
+// Send both clicks at the same screen position, as a person would. A lone CDP
+// click with clickCount=2 misses movement caused by the first click.
+func doubleClickGraphItem(ctx context.Context, selector string) error {
+	expression := fmt.Sprintf(`(() => {
+  const selector = %q;
+  const node = [...document.querySelectorAll('#graph ' + selector)]
+   .sort((a, b) => b.querySelectorAll('tspan').length - a.querySelectorAll('tspan').length)
+   .find(node => {
+   const rect = node.getBoundingClientRect();
+   return String(node.__data__.id) !== new URL(location.href).searchParams.get('note') &&
+    node.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2));
+  });
+  if (!node) throw new Error('No visible ' + selector + ' for another wiki page: ' + JSON.stringify({
+   graph: document.querySelector('#graph').getBoundingClientRect().toJSON(),
+   nodes: [...document.querySelectorAll('#graph circle.node')].slice(0, 3).map(node => {
+    const rect = node.getBoundingClientRect();
+    return {title: node.__data__.title, rect: rect.toJSON(), hit: document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2)?.outerHTML.slice(0, 150)};
+   })
+  }));
+  window.__openedGraphTitle = node.__data__.title;
+  window.__openedGraphId = node.__data__.id;
+  window.__graphNodeBeforeClick = node;
+  const rect = node.getBoundingClientRect();
+  // Keep the focus request pending across both clicks: its loading feedback
+  // must not move the node even when a graph response is slow.
+  const originalFetch = window.fetch;
+  window.__graphActivationOriginalFetch = originalFetch;
+  const pendingFocus = new Promise(resolve => { window.__graphActivationRelease = resolve; });
+  window.fetch = async (input, options) => {
+   const url = new URL(input, location.href);
+   const response = await originalFetch(input, options);
+   if (url.pathname === '/api/graph' && url.searchParams.get('focus') === String(node.__data__.id)) await pendingFocus;
+   return response;
+  };
+  window.__graphClickPoint = {x: rect.x + rect.width / 2, y: rect.y + rect.height / 2};
+  return {x: rect.x + rect.width / 2, y: rect.y + rect.height / 2,
+   jitter: Math.min(1, rect.width / 8, rect.height / 8)};
+ })()`, selector)
+	point, err := chromedp.Run(ctx, chromedp.Evaluate[struct{ X, Y, Jitter float64 }](expression))
+	if err != nil {
+		return err
+	}
+	defer func() {
+		_, _ = chromedp.Run(ctx, chromedp.Evaluate[bool](`(() => {
+  window.fetch = window.__graphActivationOriginalFetch;
+  window.__graphActivationRelease();
+  delete window.__graphActivationOriginalFetch;
+  delete window.__graphActivationRelease;
+  return true;
+ })()`))
+	}()
+	if _, err := chromedp.Run(ctx, chromedp.MouseEvent(chromedp.MouseMoved, point.X, point.Y)); err != nil {
+		return err
+	}
+	if _, err := chromedp.Run(ctx, chromedp.MouseEvent(chromedp.MousePressed, point.X, point.Y, chromedp.ButtonLeft, chromedp.ClickCount(1))); err != nil {
+		return err
+	}
+	if _, err := chromedp.Run(ctx, chromedp.MouseEvent(chromedp.MouseMoved, point.X+point.Jitter, point.Y+point.Jitter, chromedp.ButtonLeft)); err != nil {
+		return err
+	}
+	if _, err := chromedp.Run(ctx, chromedp.MouseEvent(chromedp.MouseReleased, point.X+point.Jitter, point.Y+point.Jitter, chromedp.ButtonLeft, chromedp.ClickCount(1))); err != nil {
+		return err
+	}
+	stable, err := chromedp.Run(ctx, chromedp.Evaluate[bool](`(async () => {
+  for (let frame = 0; frame < 3; frame++) await new Promise(requestAnimationFrame);
+  return document.querySelector('#graph').getAttribute('aria-busy') === 'false' &&
+   !document.querySelector('#graph-focus-context').classList.contains('hidden') &&
+   document.querySelector('#reader-panel').classList.contains('hidden') &&
+   window.__graphNodeBeforeClick.isConnected &&
+   window.__graphNodeBeforeClick.contains(document.elementFromPoint(window.__graphClickPoint.x, window.__graphClickPoint.y));
+ })()`, chromedp.EvalAwaitPromise))
+	if err != nil || !stable {
+		return fmt.Errorf("first node click did not focus and freeze the graph: %v", err)
+	}
+	if _, err := chromedp.Run(ctx, chromedp.MouseClickXY(point.X, point.Y, chromedp.ClickCount(2))); err != nil {
+		return err
+	}
+	return waitForBrowser(ctx, `!document.querySelector('#reader-panel').classList.contains('hidden') &&
+  document.querySelector('#graph-panel').classList.contains('hidden') &&
+  document.querySelector('#note-content h1')?.textContent === window.__openedGraphTitle &&
+  new URL(location.href).searchParams.get('note') === String(window.__openedGraphId) &&
+  document.activeElement === document.querySelector('#note-content')`)
+}
+
+func setReducedMotion(ctx context.Context, value string) error {
+	_, err := chromedp.Run(ctx, chromedp.Func(func(ctx context.Context, target *chromedp.Target) error {
+		_, err := cdp.Call(ctx, target, emulation.SetEmulatedMedia, emulation.SetEmulatedMediaParams{
+			Features: []*emulation.MediaFeature{{Name: "prefers-reduced-motion", Value: value}},
+		})
+		return err
+	}))
+	return err
+}
+
 func smoke(executable, browser string) error {
 	path, err := filepath.Abs(executable)
 	if err != nil {
@@ -260,6 +411,31 @@ func smoke(executable, browser string) error {
 		return err
 	}
 	if err := waitForBrowser(browserCtx, `document.querySelectorAll('#note-list li').length >= 34`); err != nil {
+		return err
+	}
+	if err := waitForBrowser(browserCtx, `!document.querySelector('#note-content').classList.contains('hidden')`); err != nil {
+		return err
+	}
+	if err := showAnimatedGraph(browserCtx); err != nil {
+		return err
+	}
+	// The initial, shorter viewport exposes directory-driven layout shifts.
+	if err := doubleClickGraphItem(browserCtx, "text.label"); err != nil {
+		return fmt.Errorf("opening a node title in the initial viewport: %w", err)
+	}
+	if err := showAnimatedGraph(browserCtx); err != nil {
+		return err
+	}
+	if _, err := chromedp.Run(browserCtx, chromedp.Click(chromedp.CSS(`#graph-focus-clear`))); err != nil {
+		return err
+	}
+	if err := waitForBrowser(browserCtx, `document.querySelector('#graph-focus-context').classList.contains('hidden') && document.querySelectorAll('#graph-page-list li').length === 34`); err != nil {
+		return err
+	}
+	if err := doubleClickGraphItem(browserCtx, "circle.node"); err != nil {
+		return fmt.Errorf("opening a circle in the initial viewport: %w", err)
+	}
+	if _, err := chromedp.Run(browserCtx, chromedp.Click(chromedp.CSS(`#page-view-btn`))); err != nil {
 		return err
 	}
 	if err := waitForBrowser(browserCtx, `document.querySelector('#next-action-button').textContent === 'Review proposed changes' && !document.querySelector('#next-action').classList.contains('hidden')`); err != nil {
@@ -381,10 +557,13 @@ func smoke(executable, browser string) error {
 	if err := waitForBrowser(browserCtx, `document.querySelector('#note-list').textContent.includes('Operational fact')`); err != nil {
 		return err
 	}
-	if _, err := chromedp.Run(browserCtx, chromedp.Click(chromedp.CSS(`#connections-view-btn`))); err != nil {
+	if err := showAnimatedGraph(browserCtx); err != nil {
 		return err
 	}
 	if err := waitForBrowser(browserCtx, `!document.querySelector('#graph-panel').classList.contains('hidden') && document.querySelectorAll('#graph circle.node').length >= 2`); err != nil {
+		return err
+	}
+	if err := waitForBrowser(browserCtx, `!document.querySelector('#connection-guide').open && document.querySelector('#graph').getAttribute('aria-busy') === 'false'`); err != nil {
 		return err
 	}
 	if err := waitForBrowser(browserCtx, `document.querySelectorAll('.connection-group[data-state="reviewed"] .connection-row').length > 0`); err != nil {
@@ -420,8 +599,30 @@ func smoke(executable, browser string) error {
 	if err := waitForBrowser(browserCtx, `document.querySelector('#graph-focus-summary').textContent.includes('1 visible connection') && document.querySelector('#graph-page-list').textContent.includes('Supporting context')`); err != nil {
 		return err
 	}
-	if _, err := chromedp.Run(browserCtx, chromedp.Click(chromedp.CSS(`#graph-focus-clear`))); err != nil {
+	accessible, err := chromedp.Run(browserCtx, chromedp.Evaluate[bool](`document.activeElement.matches('#graph circle.node') && document.activeElement.__data__.title === 'Operational fact' && !document.querySelector('#graph-focus-open')`))
+	if err != nil || !accessible {
+		return fmt.Errorf("directory selection did not focus its graph node: %v", err)
+	}
+	x, y, err := blankGraphPoint(browserCtx)
+	if err != nil {
 		return err
+	}
+	if _, err := chromedp.Run(browserCtx, chromedp.MouseClickXY(x, y)); err != nil {
+		return err
+	}
+	focused, err := chromedp.Run(browserCtx, chromedp.Evaluate[bool](`!document.querySelector('#graph-focus-context').classList.contains('hidden')`))
+	if err != nil || !focused {
+		return fmt.Errorf("a single blank click cleared graph focus: %v", err)
+	}
+	if _, err := chromedp.Run(browserCtx, chromedp.Evaluate[bool](`(() => { window.__zoomBeforeClear = document.querySelector('#graph').__zoom.k; return true; })()`)); err != nil {
+		return err
+	}
+	if _, err := chromedp.Run(browserCtx, chromedp.MouseClickXY(x, y, chromedp.ClickCount(2))); err != nil {
+		return err
+	}
+	unchanged, err := chromedp.Run(browserCtx, chromedp.Evaluate[bool](`document.querySelector('#graph').__zoom.k === window.__zoomBeforeClear`))
+	if err != nil || !unchanged {
+		return fmt.Errorf("double-clicking blank space changed graph zoom: %v", err)
 	}
 	if err := waitForBrowser(browserCtx, `document.querySelector('#graph-focus-context').classList.contains('hidden') && document.querySelectorAll('#graph-page-list li').length === 34`); err != nil {
 		return err
@@ -468,6 +669,7 @@ func smoke(executable, browser string) error {
 	}
 	if _, err := chromedp.Run(browserCtx, chromedp.Evaluate[bool](`(() => {
 		window.fetch = window.__graphOriginalFetch;
+		document.querySelector('#connection-guide').querySelector('summary').click();
 		const input = document.querySelector('#graph-page-filter'); input.value = ''; input.dispatchEvent(new Event('input'));
 		const filter = document.querySelector('#connection-filter'); filter.value = 'No matching pair'; filter.dispatchEvent(new Event('input'));
 		return true;
@@ -495,7 +697,47 @@ func smoke(executable, browser string) error {
 	if err != nil || !folded {
 		return fmt.Errorf("folding page-pair explanations did not expand the graph: %v", err)
 	}
-	if _, err := chromedp.Run(browserCtx, chromedp.Evaluate[bool](`(() => { document.querySelector('.connection-group[data-state="reviewed"] .connection-row button').click(); return true; })()`)); err != nil {
+	if _, err := chromedp.Run(browserCtx, chromedp.Click(chromedp.CSS(`#connection-guide summary`))); err != nil {
+		return err
+	}
+	if err := waitForBrowser(browserCtx, `document.querySelector('#graph').viewBox.baseVal.height === document.querySelector('#graph').clientHeight`); err != nil {
+		return err
+	}
+	if _, err := chromedp.Run(browserCtx, chromedp.Click(chromedp.CSS(`#graph-fit`))); err != nil {
+		return err
+	}
+	if err := waitForBrowser(browserCtx, `document.querySelector('#graph').getAttribute('aria-busy') === 'false'`); err != nil {
+		return err
+	}
+	if err := doubleClickGraphItem(browserCtx, "circle.node"); err != nil {
+		return err
+	}
+	if err := showAnimatedGraph(browserCtx); err != nil {
+		return err
+	}
+	if err := doubleClickGraphItem(browserCtx, "text.label"); err != nil {
+		return fmt.Errorf("double-clicking a node title: %w", err)
+	}
+	if err := showAnimatedGraph(browserCtx); err != nil {
+		return err
+	}
+	if err := waitForBrowser(browserCtx, `document.querySelectorAll('#graph circle.node').length === 34`); err != nil {
+		return err
+	}
+	// Keyboard users can explore with Space and open the selected page with Enter.
+	if _, err := chromedp.Run(browserCtx, chromedp.Evaluate[bool](`(() => { const node = document.querySelector('#graph circle.node'); window.__keyboardGraphTitle = node.__data__.title; node.focus(); return true; })()`)); err != nil {
+		return err
+	}
+	if _, err := chromedp.Run(browserCtx, chromedp.KeyEvent(" ")); err != nil {
+		return err
+	}
+	if err := waitForBrowser(browserCtx, `!document.querySelector('#graph-focus-context').classList.contains('hidden')`); err != nil {
+		return err
+	}
+	if _, err := chromedp.Run(browserCtx, chromedp.KeyEvent(kb.Enter)); err != nil {
+		return err
+	}
+	if err := waitForBrowser(browserCtx, `!document.querySelector('#reader-panel').classList.contains('hidden') && document.querySelector('#note-content h1')?.textContent === window.__keyboardGraphTitle`); err != nil {
 		return err
 	}
 	if err := waitForBrowser(browserCtx, `!document.querySelector('#note-content').classList.contains('hidden') && document.querySelectorAll('#evidence-content .note-source-link').length > 0 && document.querySelectorAll('#evidence-content .evidence-summary strong').length === 3`); err != nil {
@@ -526,6 +768,12 @@ func smoke(executable, browser string) error {
 		return err
 	}
 	if err := waitForBrowser(browserCtx, `!document.querySelector('#page-list-toggle').inert && document.activeElement === document.querySelector('#graph-maximize')`); err != nil {
+		return err
+	}
+	if err := waitForBrowser(browserCtx, `document.querySelector('#graph').getAttribute('aria-busy') === 'false'`); err != nil {
+		return err
+	}
+	if _, err := chromedp.Run(browserCtx, chromedp.Click(chromedp.CSS(`#connection-guide summary`))); err != nil {
 		return err
 	}
 	if _, err := chromedp.Run(browserCtx, chromedp.Click(chromedp.CSS(`#connection-proposals-open`))); err != nil {
@@ -562,6 +810,9 @@ func smoke(executable, browser string) error {
 	if _, err := chromedp.Run(browserCtx, chromedp.Click(chromedp.CSS(`#discoveries-close`))); err != nil {
 		return err
 	}
+	if _, err := chromedp.Run(browserCtx, chromedp.Click(chromedp.CSS(`#connection-guide summary`))); err != nil {
+		return err
+	}
 	if _, err := chromedp.Run(browserCtx, chromedp.EmulateViewport(560, 800)); err != nil {
 		return err
 	}
@@ -571,6 +822,18 @@ func smoke(executable, browser string) error {
 	}
 	if dimensions.Scroll > dimensions.Width+2 {
 		return fmt.Errorf("narrow layout overflows by %d pixels", dimensions.Scroll-dimensions.Width)
+	}
+	if err := showAnimatedGraph(browserCtx); err != nil {
+		return err
+	}
+	if _, err := chromedp.Run(browserCtx, chromedp.Click(chromedp.CSS(`#graph-maximize`))); err != nil {
+		return err
+	}
+	if err := waitForBrowser(browserCtx, `document.querySelector('#graph-panel').getAttribute('role') === 'dialog' && document.querySelector('#graph').getAttribute('aria-busy') === 'false'`); err != nil {
+		return err
+	}
+	if err := doubleClickGraphItem(browserCtx, "circle.node"); err != nil {
+		return fmt.Errorf("at narrow width: %w", err)
 	}
 	expression := `(() => { document.querySelector('#add-source-btn').click(); const type=document.querySelector('#ingest-source-type'); type.value='queue'; type.dispatchEvent(new Event('change',{bubbles:true})); const input=document.querySelector('#ingest-input'); input.value='dQw4w9WgXcQ\n9bZkp7q19f0'; input.dispatchEvent(new Event('input',{bubbles:true})); const rows=[...document.querySelectorAll('#manual-queue-list li')]; return {rows:rows.length,waiting:rows.filter(row=>row.dataset.state==='waiting').length,visible:!document.querySelector('#manual-queue-controls').classList.contains('hidden')}; })()`
 	queue, err := chromedp.Run(browserCtx, chromedp.Evaluate[struct {
@@ -620,6 +883,25 @@ func smoke(executable, browser string) error {
 		return err
 	}
 	if _, err := chromedp.Run(browserCtx, chromedp.Evaluate[bool](`(() => { window.fetch = window.__smokeOriginalFetch; delete window.__smokeOriginalFetch; delete window.__smokeCompleteStream; return true; })()`)); err != nil {
+		return err
+	}
+	if err := setReducedMotion(browserCtx, "reduce"); err != nil {
+		return err
+	}
+	if _, err := chromedp.Run(browserCtx, chromedp.Evaluate[bool](`(() => {
+  document.querySelector('#source-panel-close').click();
+  document.querySelector('#page-view-btn').click();
+  document.querySelector('#connections-view-btn').click();
+  document.querySelector('#page-view-btn').click();
+  document.querySelector('#connections-view-btn').click();
+  return true;
+ })()`)); err != nil {
+		return err
+	}
+	if err := waitForBrowser(browserCtx, `matchMedia('(prefers-reduced-motion: reduce)').matches && document.querySelectorAll('#graph circle.node').length === 34 && document.querySelector('#graph').getAttribute('aria-busy') === 'false'`); err != nil {
+		return err
+	}
+	if err := setReducedMotion(browserCtx, "no-preference"); err != nil {
 		return err
 	}
 	return nil

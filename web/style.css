@@ -1400,12 +1400,6 @@ body {
   background: var(--bg-elevated);
 }
 
-.graph-focus-context > div {
-  display: flex;
-  flex: 0 0 auto;
-  gap: 0.45rem;
-}
-
 .graph-workspace {
   display: grid;
   grid-template-columns: minmax(0, 1fr) 17rem;
@@ -1583,6 +1577,9 @@ body {
 }
 
 #graph .label {
+  pointer-events: all;
+  cursor: pointer;
+  user-select: none;
   font-size: 13px;
   font-weight: 500;
   stroke: var(--bg);

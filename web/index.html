@@ -268,14 +268,17 @@
                   </button>
                 </div>
                 <p class="graph-method-note" id="graph-help">
-                  Titles appear as space allows. Select a page to explore its
-                  neighbours; open it to inspect evidence. Proximity suggests
+                  Click a node to explore its neighbours; double-click to open
+                  its wiki page. Double-click empty space to clear focus.
+                  Use Enter to open a focused node, or Space to explore it.
+                  Titles appear as space allows. Proximity suggests
                   similarity, not proof. Axes, rotation, and distances between
                   disconnected groups have no meaning.
                 </p>
-                <details id="connection-guide" class="connection-guide" open>
+                <details id="connection-guide" class="connection-guide">
                   <summary>Page pairs and explanations</summary>
-                  <p>Start with the page pairs below. A reviewed wiki link was
+                  <p>Use this list to read why two pages are connected, then
+                    open either page to check its sources. A reviewed wiki link was
                     accepted by a person. A similarity suggestion only means
                     the pages look alike to the embedding model. Review
                     relationship proposals separately before they become wiki
@@ -299,14 +302,9 @@
                       class="graph-focus-context hidden">
                       <span id="graph-focus-summary" role="status"
                         aria-live="polite"></span>
-                      <div>
-                        <button id="graph-focus-open" type="button">
-                          Open page
-                        </button>
-                        <button id="graph-focus-clear" type="button">
-                          Clear focus
-                        </button>
-                      </div>
+                      <button id="graph-focus-clear" type="button">
+                        Clear focus
+                      </button>
                     </div>
                     <label for="graph-page-filter">Filter page titles</label>
                     <input id="graph-page-filter" type="search"
